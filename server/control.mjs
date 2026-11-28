@@ -1,8 +1,9 @@
 import http from 'node:http';
-import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync} from 'node:fs';
+import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream} from 'node:fs';
 import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
+import {parseCron} from './cron.mjs';
 import {isDirectExecution} from './entrypoint.mjs';
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.mjs';
@@ -27,6 +28,41 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  let hashing=false;const dummyPromise=hashPassword('unavailable-owner-account-password');
  const registry=createRegistry(store);
  const workload=config.workload||{call:(operation,payload)=>workloadCall(config.workloadSocket,readFileSync(config.workloadKey),operation,payload)};
+ async function runJob(job,attempt=0){
+  const startedAt=Date.now();
+  const runInfo=store.run('INSERT INTO job_runs(job_id,started_at,status) VALUES(?,?,?)',job.id,startedAt,'running');
+  try{
+   const result=await workload.call('job.run',{slug:job.app_slug||null,command:job.command,timeout:job.timeout_seconds,env:job.app_slug?registry.getEnv(job.app_slug):[]});
+   const status=result.status==='ok'?'ok':result.status;
+   store.run("UPDATE job_runs SET finished_at=?,status=CASE WHEN status='cancelled' THEN 'cancelled' ELSE ? END,exit_code=CASE WHEN status='cancelled' THEN exit_code ELSE ? END,log=CASE WHEN status='cancelled' THEN log ELSE ? END WHERE id=?",Date.now(),status,result.exitCode,((result.stdout||'')+(result.stderr||'')).slice(0,10_000),runInfo.lastInsertRowid);
+   if(status!=='ok'&&attempt<Math.min(job.max_retries||0,5)){
+    store.run('UPDATE job_runs SET status=?,log=? WHERE id=?','retry-scheduled',(((result.stdout||'')+(result.stderr||'')).slice(0,9_000))+'\n[retry '+Number(attempt+1)+' scheduled]',runInfo.lastInsertRowid);
+    const retryTimer=setTimeout(()=>{try{if(store.db.prepare('SELECT enabled FROM jobs WHERE id=?').get(job.id)?.enabled)runJob(job,attempt+1).catch(()=>{});}catch{}},15_000);
+    if(retryTimer.unref)retryTimer.unref();
+    jobTimers.push(retryTimer);
+   }
+  }catch(error){
+   store.run('UPDATE job_runs SET finished_at=?,status=?,log=? WHERE id=?',Date.now(),'failed',String(error.message||error).slice(0,10_000),runInfo.lastInsertRowid);
+  }finally{
+   const cancelled=store.db.prepare('SELECT status FROM job_runs WHERE id=?').get(runInfo.lastInsertRowid);
+   if(cancelled&&cancelled.status==='cancelled')store.run('UPDATE jobs SET running=0 WHERE id=?',job.id);
+   else store.run('UPDATE jobs SET running=0 WHERE id=?',job.id);
+  }
+ }
+ let schedulerTimer=null;
+ const jobTimers=[];
+ function tickScheduler(){
+  try{
+   const jobs=store.db.prepare('SELECT * FROM jobs WHERE enabled=1 AND running=0').all();
+   for(const job of jobs){
+    let due=false;try{due=parseCron(job.schedule).matches(new Date(),job.timezone);}catch{continue;}
+    if(due){
+     store.run('UPDATE jobs SET running=1 WHERE id=?',job.id);
+     runJob(job).catch(()=>{});
+    }
+   }
+  }catch{}
+ }
  // Build queue: serialized on the host (a 1 vCPU target), durable rows survive restarts.
  const pending=[];let draining=false;
  function enqueueBuildJob(job){pending.push(job);drainQueue();}
@@ -59,12 +95,37 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  function requireSession(req,kind='owner',csrf=false){const raw=rawCookie(req),current=store.session(raw);if(!current||current.kind!==kind)throw fault(401,'authentication_required','Sign in to continue.');if(csrf&&!equal(req.headers['x-csrf-token'],current.csrfToken))throw fault(403,'invalid_csrf','Refresh this page and try again.');return {raw,...current};}
  async function body(req,limit=8192){if(!(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw fault(415,'json_required','Send a JSON request.');let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw fault(413,'request_too_large','The request is too large.');chunks.push(chunk);}try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();return parsed;}catch{throw fault(400,'invalid_json','The request is not valid JSON.');}}
  async function passwordWork(fn){if(hashing)throw fault(429,'authentication_busy','Another sign-in is being checked. Try again shortly.');hashing=true;try{return await fn();}finally{hashing=false;}}
+ if(config.jobsScheduler!==false)schedulerTimer=setInterval(tickScheduler,20_000);if(config.jobsScheduler!==false)schedulerTimer.unref?.();
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',csp);res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   try{
    const host=req.headers.host;if(host!==new URL(origin).host)throw fault(421,'invalid_host','This dashboard address is not active.');
    if(transportTLS&&req.headers['x-forwarded-proto']!=='https')throw fault(400,'https_required','Use HTTPS to open this server.');
    const url=new URL(req.url,origin),path=url.pathname;
+   if(req.method==='GET'&&path.startsWith('/f/')){
+    const token=path.slice(3).replace(/[^A-Za-z0-9_-]/g,'');
+    if(!token)throw fault(404,'unknown_link','That link does not exist.');
+    const tokenDigest=digest(token);
+    const row=store.db.prepare('SELECT t.id AS tokenId,t.expires_at AS expiresAt,t.revoked_at AS revokedAt,t.scope AS scope,o.id AS objectId,o.path AS objectPath,o.name AS name,o.content_type AS contentType,o.size AS size FROM storage_tokens t JOIN storage_objects o ON o.id=t.object_id WHERE t.digest=?').get(tokenDigest);
+    if(!row||row.revokedAt||(row.expiresAt&&row.expiresAt<Date.now()))throw fault(404,'unknown_link','That link does not exist or is no longer active.');
+    const storageRoot=resolve(config.storageRoot||'/srv/vps-manager-storage');
+    const file=resolve(storageRoot,row.objectPath);
+    if(!file.startsWith(storageRoot+sep)&&file!==storageRoot||!existsSync(file)||!statSync(file).isFile())throw fault(404,'gone','The linked object is gone.');
+    store.run('UPDATE storage_tokens SET last_used=? WHERE id=?',Date.now(),row.tokenId);
+    const stats=statSync(file);
+    const range=req.headers.range;
+    const baseHeaders={'Content-Type':row.contentType,'Accept-Ranges':'bytes','Cache-Control':'private, max-age=60','X-Content-Type-Options':'nosniff'};
+    if(range){
+     const match=/^bytes=(\d*)-(\d*)$/.exec(String(range));
+     let start=match&&match[1]?Number(match[1]):0,end=match&&match[2]?Number(match[2]):stats.size-1;
+     if(Number.isNaN(start)||Number.isNaN(end)||start>end||start>=stats.size){res.writeHead(416,{'Content-Range':'bytes */'+stats.size});return res.end();}
+     end=Math.min(end,stats.size-1);
+     res.writeHead(206,{...baseHeaders,'Content-Range':'bytes '+start+'-'+end+'/'+stats.size,'Content-Length':end-start+1});
+     return createReadStream(file,{start,end}).pipe(res);
+    }
+    res.writeHead(200,{...baseHeaders,'Content-Length':stats.size,'Content-Disposition':(req.query||'').includes('download')?'attachment; filename="'+row.name+'"':'inline'});
+    return createReadStream(file).pipe(res);
+   }
    if(path.startsWith('/api/')){
     if(req.method==='POST'&&path.startsWith('/api/webhooks/github/')){
      const slug=decodeURIComponent(path.split('/')[4]);
@@ -93,7 +154,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      return send(res,202,{ok:true,queued:true,revision});
     }
     if(!['GET','POST','PUT','DELETE'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
-    if(req.method!=='GET'&&req.headers.origin!==origin)throw fault(403,'invalid_origin','This request must come from your dashboard.');
+    if(req.method!=='GET'&&req.headers.origin!==origin&&!(req.headers.authorization||'').startsWith('Bearer '))throw fault(403,'invalid_origin','This request must come from your dashboard.');
     if(req.method==='GET'&&path==='/api/setup/status'){const settings=store.one('SELECT ready FROM settings WHERE id=1'),claim=store.one('SELECT consumed_at FROM claims WHERE id=1');return send(res,200,{state:settings.ready?'ready':store.owner()?'owner_created':claim?.consumed_at?'claimed':'unclaimed',serverIP:config.serverIP,https:transportTLS?'valid':'pending',mfaRequired:false});}
     if(req.method==='GET'&&path==='/api/auth/session'){const current=store.session(rawCookie(req)),owner=current?.kind==='owner'?store.owner():null;return send(res,200,{authenticated:!!owner,setup:current?.kind==='setup',mfaPending:current?.kind==='preauth',recovery:security.recoveryState(rawCookie(req)),csrfToken:current?.csrfToken||null,owner:owner?{name:owner.name,email:owner.email}:null,ready:!!store.one('SELECT ready FROM settings WHERE id=1').ready,serverIP:config.serverIP,name:config.name||'Portside',address:owner?address():null});}
     if(req.method==='POST'&&path==='/api/setup/claim'){if(!store.throttle('claim:'+digest(req.headers['x-real-ip']||req.socket.remoteAddress||'local'),10))throw fault(429,'rate_limited','Wait a few minutes before trying another claim.');const values=await body(req);if(typeof values.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(values.token))throw fault(400,'invalid_claim','This claim link is invalid.');const result=store.consume(values.token);values.token='';if(!result)throw fault(409,'claim_unavailable','This claim expired, was already used, or the server already has an owner.');setCookie(res,result);return send(res,200,{next:'owner',expiresAt:result.expiresAt,csrfToken:result.csrfToken});}
@@ -311,6 +372,198 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      store.audit('domain.disable');
      return send(res,200,{ok:true});
     }
+    if(path.startsWith('/api/storage')||path.startsWith('/api/jobs')||path.startsWith('/api/sshkeys')||path.startsWith('/api/apitokens')||path.startsWith('/api/terminal')||path.startsWith('/api/workspace')){
+     // Workspace bearer tokens (machine clients) authenticate specific scopes.
+     if(path.startsWith('/api/workspace/')){
+      const values=req.method==='GET'?{}:await body(req,70*1024*1024);
+      const header=req.headers.authorization||'';
+      const token=header.startsWith('Bearer ')?header.slice(7).trim():'';
+      const row=token?store.db.prepare('SELECT * FROM api_tokens WHERE digest=?').get(digest(token)):null;
+      if(!row||row.revoked_at||(row.expires_at&&row.expires_at<Date.now()))throw fault(401,'invalid_token','The workspace token is missing, expired or revoked.');
+      const scopes=JSON.parse(row.scopes);
+      const scopeAllowed=scope=>scopes.includes(scope);
+      store.run('UPDATE api_tokens SET last_used=? WHERE id=?',Date.now(),row.id);
+      if(req.method==='GET'&&path==='/api/workspace/status'&&scopeAllowed('status:read')){
+       const apps=registry.listApplications().map(app=>({slug:app.slug,status:app.status,kind:app.kind,port:app.port}));
+       return send(res,200,{applications:apps,ready:store.ready!==false});
+      }
+      if(req.method==='GET'&&path==='/api/workspace/storage'&&scopeAllowed('storage:read')){
+       const objects=store.db.prepare('SELECT id,path,name,size,scope,content_type AS contentType,created_at AS createdAt FROM storage_objects ORDER BY id DESC').all();
+       return send(res,200,{objects});
+      }
+      if(req.method==='POST'&&path==='/api/workspace/storage'&&scopeAllowed('storage:write')){
+       const name=String(values.name||'').replace(/\.{2,}/g,'_').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/, '').slice(0,120);
+       const content=Buffer.from(String(values.contentB64||''),'base64');
+       if(!name||!content.length)throw fault(400,'invalid_object','Provide a name and contentB64.');
+       if(content.length>64*1024*1024)throw fault(413,'too_large','Objects are limited to 64 MB.');
+       await workload.call('storage',{action:'write',path:'apps/'+name,content:content.toString('base64')}).catch(error=>{throw fault(400,'storage_failed',error.message);});
+       const info=store.run('INSERT INTO storage_objects(path,name,size,scope,content_type,created_at) VALUES(?,?,?,?,?,?)','apps/'+name,name,content.length,'app','application/octet-stream',Date.now());
+       return send(res,201,{id:info.lastInsertRowid,name,path:'apps/'+name,size:content.length});
+      }
+      if(req.method==='POST'&&/^\/api\/workspace\/jobs\/\d+$/.test(path)&&scopeAllowed('jobs:run')){
+       const job=store.db.prepare('SELECT id,name,app_slug,command,timeout_seconds,enabled FROM jobs WHERE id=?').get(path.split('/')[3]);
+       if(!job||!job.enabled)throw fault(404,'unknown_job','That job does not exist or is disabled.');
+       const result=await workload.call('job.run',{slug:job.app_slug||null,command:job.command,timeout:job.timeout_seconds}).catch(error=>{throw fault(503,'job_failed',error.message);});
+       store.run('INSERT INTO job_runs(job_id,started_at,finished_at,status,exit_code,log) VALUES(?,?,?,?,?,?)',job.id,Date.now(),Date.now(),result.status,result.exitCode,((result.stdout||'')+(result.stderr||'')).slice(0,10_000));
+       return send(res,200,result);
+      }
+      throw fault(403,'scope_denied','This token is not allowed that operation.');
+     }
+     requireSession(req,'owner',true);
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req,70*1024*1024);
+     if(path.startsWith('/api/storage')){
+      if(req.method==='GET'&&path==='/api/storage'){
+       const usage=await workload.call('storage',{action:'usage'}).catch(()=>({bytes:0}));
+       const objects=store.db.prepare('SELECT id,path,name,size,scope,content_type AS contentType,created_at AS createdAt,expires_at AS expiresAt FROM storage_objects ORDER BY id DESC').all();
+       return send(res,200,{objects,usage:usage.bytes,quota:(config.storageQuotaMB||2048)*1024*1024});
+      }
+      if(req.method==='POST'&&path==='/api/storage'){
+       const name=String(values.name||'').replace(/\.{2,}/g,'_').replace(/[^A-Za-z0-9._-]/g,'_').replace(/^\.+/, '').slice(0,120);
+       const content=Buffer.from(String(values.contentB64||''),'base64');
+       if(!name||!content.length)throw fault(400,'invalid_object','Provide a name and content.');
+       const usage=await workload.call('storage',{action:'usage'}).catch(()=>({bytes:0}));
+       const quota=(config.storageQuotaMB||2048)*1024*1024;
+       if(usage.bytes+content.length>quota)throw fault(413,'quota_exceeded','The storage quota is full. Delete objects or raise the quota.');
+       const storagePath='objects/'+Date.now().toString(36)+'-'+name;
+       await workload.call('storage',{action:'write',path:storagePath,content:content.toString('base64')}).catch(error=>{throw fault(400,'storage_failed',error.message);});
+       const expiresIn=values.expiresIn?Number(values.expiresIn):null;
+       const info=store.run('INSERT INTO storage_objects(path,name,size,scope,content_type,created_at,expires_at) VALUES(?,?,?,?,?,?,?)',storagePath,name,content.length,String(values.scope||'private'),String(values.contentType||'application/octet-stream'),Date.now(),expiresIn?Date.now()+expiresIn:null);
+       store.audit('storage.upload');
+       return send(res,201,{id:info.lastInsertRowid,name,path:storagePath,size:content.length});
+      }
+      if(req.method==='GET'&&/^\/api\/storage\/\d+\/content$/.test(path)){
+       const object=store.db.prepare('SELECT * FROM storage_objects WHERE id=?').get(path.split('/')[3]);
+       if(!object)throw fault(404,'unknown_object','Unknown object.');
+       const result=await workload.call('storage',{action:'read',path:object.path}).catch(error=>{throw fault(400,'storage_failed',error.message);});
+       return send(res,200,{content:result.content,contentType:object.contentType,name:object.name});
+      }
+      if(req.method==='POST'&&/^\/api\/storage\/\d+\/links$/.test(path)){
+       const object=store.db.prepare('SELECT id,name FROM storage_objects WHERE id=?').get(path.split('/')[3]);
+       if(!object)throw fault(404,'unknown_object','Unknown object.');
+       const rawToken=randomBytes(32).toString('base64url');
+       const expiresIn=values.expiresIn?Number(values.expiresIn):null;
+       const info=store.run('INSERT INTO storage_tokens(object_id,digest,scope,expires_at,created_at) VALUES(?,?,?,?,?)',object.id,digest(rawToken),String(values.scope||'read'),expiresIn?Date.now()+expiresIn:null,Date.now());
+       store.audit('storage.link_created');
+       return send(res,201,{id:info.lastInsertRowid,token:rawToken,url:'/f/'+rawToken,expiresAt:expiresIn?Date.now()+expiresIn:null});
+      }
+      if(req.method==='DELETE'&&/^\/api\/storage\/links\/\d+$/.test(path)){
+       store.run('UPDATE storage_tokens SET revoked_at=? WHERE id=?',Date.now(),path.split('/')[4]);
+       store.audit('storage.link_revoked');
+       return send(res,200,{ok:true});
+      }
+      if(req.method==='DELETE'&&/^\/api\/storage\/\d+$/.test(path)){
+       const object=store.db.prepare('SELECT * FROM storage_objects WHERE id=?').get(path.split('/')[3]);
+       if(!object)throw fault(404,'unknown_object','Unknown object.');
+       await workload.call('storage',{action:'delete',path:object.path}).catch(()=>{});
+       store.run('DELETE FROM storage_tokens WHERE object_id=?',object.id);
+       store.run('DELETE FROM storage_objects WHERE id=?',object.id);
+       store.audit('storage.delete');
+       return send(res,200,{ok:true});
+      }
+      throw fault(404,'not_implemented','Unknown storage operation.');
+     }
+     if(path.startsWith('/api/jobs')){
+      if(req.method==='GET'&&path==='/api/jobs'){
+       const jobs=store.db.prepare('SELECT id,name,app_slug AS appSlug,schedule,timezone,command,timeout_seconds AS timeoutSeconds,max_retries AS maxRetries,enabled,running,created_at AS createdAt FROM jobs ORDER BY id DESC').all();
+       return send(res,200,{jobs:jobs.map(job=>{
+        let nextRun=null;try{nextRun=parseCron(job.schedule).nextAfter(new Date(),job.timezone)?.toISOString()||null;}catch{nextRun=null;}
+        return {...job,nextRun};
+       })});
+      }
+      if(req.method==='POST'&&path==='/api/jobs'){
+       const schedule=String(values.schedule||'');
+       let parsed;try{parsed=parseCron(schedule);}catch(error){throw fault(400,'invalid_schedule',error.message);}
+       const command=String(values.command||'').trim();
+       if(!command||/[\r\n]/.test(command))throw fault(400,'invalid_command','A job needs a single-line command.');
+       const timezone=String(values.timezone||'UTC');
+       try{new Intl.DateTimeFormat('en-GB',{timeZone:timezone});}catch{throw fault(400,'invalid_timezone','Unknown timezone.');}
+       const appSlug=values.appSlug?String(values.appSlug):null;
+       if(appSlug&&!registry.application(appSlug))throw fault(400,'unknown_app','That application does not exist.');
+       const info=store.run('INSERT INTO jobs(name,app_slug,schedule,timezone,command,timeout_seconds,max_retries,enabled,created_at) VALUES(?,?,?,?,?,?,?,?,?)',String(values.name||'Scheduled job').slice(0,120),appSlug,schedule,timezone,command,Math.min(Number(values.timeoutSeconds)||60,600),Math.min(Number(values.maxRetries)||0,5),values.enabled===false?0:1,Date.now());
+       store.audit('job.create');
+       return send(res,201,{id:info.lastInsertRowid,nextRun:parsed.nextAfter(new Date(),timezone)?.toISOString()||null});
+      }
+      const jobId=path.split('/')[3];
+      const job=/^\/api\/jobs\/\d+/.test(path)?store.db.prepare('SELECT * FROM jobs WHERE id=?').get(jobId):null;
+      if(!job)throw fault(404,'unknown_job','Unknown job.');
+      if(req.method==='PUT'&&path.match(/^\/api\/jobs\/\d+$/)){
+       if(values.schedule!==undefined)try{parseCron(String(values.schedule));}catch(error){throw fault(400,'invalid_schedule',error.message);}
+       store.run('UPDATE jobs SET schedule=COALESCE(?,schedule),timezone=COALESCE(?,timezone),command=COALESCE(?,command),enabled=COALESCE(?,enabled),timeout_seconds=COALESCE(?,timeout_seconds),max_retries=COALESCE(?,max_retries) WHERE id=?',values.schedule??null,values.timezone??null,values.command?String(values.command).trim():null,values.enabled===undefined?null:values.enabled?1:0,values.timeoutSeconds?Math.min(Number(values.timeoutSeconds),600):null,values.maxRetries!==undefined?Math.min(Number(values.maxRetries),5):null,job.id);
+       return send(res,200,{ok:true});
+      }
+      if(req.method==='DELETE'&&path.match(/^\/api\/jobs\/\d+$/)){
+       store.run('DELETE FROM job_runs WHERE job_id=?',job.id);
+       store.run('DELETE FROM jobs WHERE id=?',job.id);
+       return send(res,200,{ok:true});
+      }
+      if(req.method==='POST'&&/^\/api\/jobs\/\d+\/run$/.test(path)){
+       if(job.running)throw fault(409,'already_running','That job is already running.');
+       store.run('UPDATE jobs SET running=1 WHERE id=?',job.id);
+       runJob(job).catch(()=>{});
+       return send(res,202,{ok:true,queued:true});
+      }
+      if(req.method==='POST'&&/^\/api\/jobs\/\d+\/cancel$/.test(path)){
+       store.run('UPDATE jobs SET running=0 WHERE id=?',job.id);
+       const active=store.db.prepare('SELECT id FROM job_runs WHERE job_id=? AND status=? ORDER BY id DESC LIMIT 1').get(job.id,'running');
+       if(active)store.run('UPDATE job_runs SET status=?,finished_at=? WHERE id=?','cancelled',Date.now(),active.id);
+       return send(res,200,{ok:true});
+      }
+      if(req.method==='GET'&&/^\/api\/jobs\/\d+\/runs$/.test(path)){
+       const runs=store.db.prepare('SELECT id,started_at AS startedAt,finished_at AS finishedAt,status,exit_code AS exitCode,log FROM job_runs WHERE job_id=? ORDER BY id DESC LIMIT 50').all(job.id);
+       return send(res,200,{runs});
+      }
+      throw fault(404,'not_implemented','Unknown job operation.');
+     }
+     if(path.startsWith('/api/sshkeys')){
+      if(req.method==='GET')return send(res,200,{keys:store.db.prepare('SELECT id,label,fingerprint,deployed,created_at AS createdAt,revoked_at AS revokedAt FROM ssh_keys WHERE revoked_at IS NULL ORDER BY id DESC').all()});
+      if(req.method==='POST'){
+       const publicKey=String(values.publicKey||'').trim().replace(/[\r\n]+/g,'');
+       const fingerprint=createHash('sha256').update(publicKey.split(' ')[1]||publicKey).digest('base64');
+       const info=store.run('INSERT INTO ssh_keys(label,public_key,fingerprint,deployed,created_at) VALUES(?,?,?,1,?)',String(values.label||'SSH key').slice(0,120),publicKey,fingerprint,Date.now());
+       await workload.call('sshkeys',{action:'deploy',keyId:info.lastInsertRowid,publicKey}).catch(async error=>{
+        store.run('UPDATE ssh_keys SET deployed=0 WHERE id=?',info.lastInsertRowid);
+        throw fault(400,'sshkey_failed',error.message);
+       });
+       store.audit('sshkey.deployed');
+       return send(res,201,{id:info.lastInsertRowid,fingerprint:'SHA256:'+fingerprint});
+      }
+      const keyId=path.split('/')[3];
+      const key=path.match(/^\/api\/sshkeys\/\d+$/)?store.db.prepare('SELECT * FROM ssh_keys WHERE id=?').get(keyId):null;
+      if(!key)throw fault(404,'unknown_key','Unknown SSH key.');
+      if(req.method==='DELETE'){
+       await workload.call('sshkeys',{action:'revoke',keyId:key.id}).catch(()=>{});
+       store.run('UPDATE ssh_keys SET revoked_at=? WHERE id=?',Date.now(),key.id);
+       store.audit('sshkey.revoked');
+       return send(res,200,{ok:true});
+      }
+      throw fault(405,'method_not_allowed','Unsupported method.');
+     }
+     if(path==='/api/terminal'&&req.method==='POST'){
+      const result=await workload.call('terminal.exec',{command:String(values.command||'')}).catch(error=>{throw fault(400,'terminal_denied',error.message);});
+      store.audit('terminal.exec');
+      return send(res,200,result);
+     }
+     if(path==='/api/apitokens'||path.match(/^\/api\/apitokens\/\d+$/)){
+      if(req.method==='GET')return send(res,200,{tokens:store.db.prepare('SELECT id,name,scopes,expires_at AS expiresAt,revoked_at AS revokedAt,last_used AS lastUsed,created_at AS createdAt FROM api_tokens ORDER BY id DESC').all()});
+      if(req.method==='POST'){
+       const scopes=Array.isArray(values.scopes)?values.scopes.filter(scope=>['status:read','storage:read','storage:write','jobs:run'].includes(scope)):[];
+       if(!scopes.length)throw fault(400,'invalid_scopes','Pick at least one supported scope.');
+       const rawToken=randomBytes(32).toString('base64url');
+       const expiresIn=values.expiresIn?Number(values.expiresIn):null;
+       const info=store.run('INSERT INTO api_tokens(name,digest,scopes,expires_at,created_at) VALUES(?,?,?,?,?)',String(values.name||'API token').slice(0,120),digest(rawToken),JSON.stringify(scopes),expiresIn?Date.now()+expiresIn:null,Date.now());
+       store.audit('apitoken.create');
+       return send(res,201,{id:info.lastInsertRowid,token:rawToken,scopes,expiresAt:expiresIn?Date.now()+expiresIn:null});
+      }
+      const tokenId=path.split('/')[3];
+      if(req.method==='DELETE'&&path.match(/^\/api\/apitokens\/\d+$/)){
+       store.run('UPDATE api_tokens SET revoked_at=? WHERE id=?',Date.now(),tokenId);
+       store.audit('apitoken.revoke');
+       return send(res,200,{ok:true});
+      }
+      throw fault(405,'method_not_allowed','Unsupported method.');
+     }
+     throw fault(404,'not_implemented','This operation is not connected yet.');
+    }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
    if(!['GET','HEAD'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
@@ -322,6 +575,6 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
- return {server,store,close:()=>new Promise(resolve=>server.close(()=>{store.close();resolve();}))};
+ return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{store.close();resolve();});})};
 }
 if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

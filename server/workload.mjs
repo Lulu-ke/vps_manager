@@ -504,6 +504,98 @@ const operations={
    }
    throw new Error('Unknown file operation.');
   },
+  async 'storage'(values){
+   const storeRoot=host?.storageRoot||'/srv/vps-manager-storage';
+   if(!existsSync(storeRoot))mkdirSync(storeRoot,{recursive:true,mode:0o750});
+   const target=resolve(storeRoot,String(values.path||'.'));
+   if(target!==storeRoot&&!target.startsWith(storeRoot+sep))throw new Error('Path escapes the storage root.');
+   const action=values.action;
+   if(action==='usage'){
+    const result=spawnSync('du',['-sb',storeRoot],{encoding:'utf8',timeout:60_000});
+    const bytes=result.status===0?Number(result.stdout.split('\t')[0])||0:0;
+    return {ok:true,bytes};
+   }
+   if(action==='list'){
+    if(!existsSync(target)||!statSync(target).isDirectory())return {ok:true,entries:[],path:String(values.path||'.')};
+    const entries=readdirSync(target,{withFileTypes:true}).slice(0,2000).map(entry=>{
+     const full=join(target,entry.name);
+     let size=0,modified=0;try{const stats=statSync(full);size=stats.size;modified=stats.mtimeMs;}catch{}
+     return {name:entry.name,dir:entry.isDirectory(),size,modified};
+    });
+    entries.sort((a,b)=>a.name.localeCompare(b.name));
+    return {ok:true,entries,path:String(values.path||'.')};
+   }
+   if(action==='read'){
+    if(!existsSync(target)||!statSync(target).isFile())throw new Error('That object does not exist.');
+    const stats=statSync(target);
+    if(stats.size>64*1024*1024)throw new Error('Objects over 64 MB are not served through this path; use the token link with range support.');
+    return {ok:true,content:readFileSync(target).toString('base64'),size:stats.size,modified:stats.mtimeMs};
+   }
+   if(action==='write'){
+    const content=typeof values.content==='string'?Buffer.from(values.content,'base64'):null;
+    if(!content)throw new Error('Storage writes need base64 content.');
+    if(content.length>64*1024*1024)throw new Error('Objects are limited to 64 MB.');
+    if(existsSync(target)&&statSync(target).isDirectory())throw new Error('That path is a folder.');
+    mkdirSync(dirname(target),{recursive:true,mode:0o750});
+    writeFileSync(target,content,{mode:0o600});
+    try{chownSync(target,9999,9999);}catch{}
+    return {ok:true,path:String(values.path),size:content.length};
+   }
+   if(action==='mkdir'){mkdirSync(target,{recursive:true,mode:0o750});try{chownSync(target,9999,9999);}catch{}return {ok:true};}
+   if(action==='delete'){if(target===storeRoot)throw new Error('The storage root cannot be deleted.');rmSync(target,{recursive:true,force:true});return {ok:true};}
+   if(action==='readable'){
+    if(!existsSync(target))throw new Error('That object does not exist.');
+    return {ok:true,size:statSync(target).size,modified:statSync(target).mtimeMs};
+   }
+   throw new Error('Unknown storage operation.');
+  },
+  async 'sshkeys'(values){
+   const user='vpsmanager';
+   const home=host?.sshHome||'/home/'+user;
+   if(values.action==='deploy'||values.action==='revoke'){
+    const existing=existsSync(join(home,'.ssh','authorized_keys'))?readFileSync(join(home,'.ssh','authorized_keys'),'utf8').split('\n').filter(Boolean):[];
+    let keys=existing;
+    if(values.action==='deploy'){
+     const keyLine=String(values.publicKey||'').trim().replace(/[\r\n]+/g,'');
+     if(!/^(ssh-ed25519 AAAAC3NzaC1lZDI1NTE5|ssh-rsa AAAAB3NzaC1yc2|ecdsa-sha2-nistp256 AAAAE2VjZHNh)[A-Za-z0-9+/=]+( [^\s]+)?$/.test(keyLine))throw new Error('That is not a supported public key (ed25519, RSA or nistp256).');
+     const marker=' # vps-manager:'+(values.keyId||'key');
+     keys=[...existing.filter(line=>!line.includes(' # vps-manager:'+(values.keyId||'key'))),keyLine+marker];
+    }else{
+     keys=existing.filter(line=>!line.includes(' # vps-manager:'+(values.keyId||'key')));
+    }
+    mkdirSync(join(home,'.ssh'),{recursive:true,mode:0o700});
+    writeFileSync(join(home,'.ssh','authorized_keys'),keys.length?keys.join('\n')+'\n':'',{mode:0o600});
+    const info=spawnSync('getent',['passwd',user],{encoding:'utf8'});
+    const uid=info.stdout?Number(info.stdout.split(':')[2]):null;
+    if(uid!==null){try{chownSync(join(home,'.ssh'),uid,uid);chownSync(join(home,'.ssh','authorized_keys'),uid,uid);}catch{}}
+    return {ok:true,keys:keys.length,action:values.action};
+   }
+   throw new Error('Unknown SSH key operation.');
+  },
+  async 'terminal.exec'(values){
+   const command=String(values.command||'').trim();
+   const allow=[
+    /^vps-manager health$/,/^systemctl is-active [a-z0-9.@_-]+$/,/^systemctl status [a-z0-9.@_-]+ --no-pager$/,/^journalctl -u [a-z0-9.@_-]+ -n \d+ --no-pager$/,
+    /^df -h( \/var\/lib\/vps-manager-storage)?$/,/^du -sh \/var\/lib\/vps-manager-storage$/,/^nginx -t$/,/^vps-manager backup --check$/,
+    /^ls -la \/var\/lib\/vps-manager-storage$/,/^ls -la \/var\/lib\/vps-manager-work(\/[a-z0-9][a-z0-9-]*)?$/,
+   ];
+   if(!allow.some(pattern=>pattern.test(command)))throw new Error('Only read-only diagnostics are allowed in the scoped terminal.');
+   const result=spawnSync('/bin/sh',['-c',command],{encoding:'utf8',timeout:20_000,maxBuffer:512*1024});
+   return {ok:true,exitCode:result.status,stdout:(result.stdout||'').slice(0,20_000),stderr:(result.stderr||'').slice(0,4000)};
+  },
+  async 'job.run'(values){
+   const slug=values.slug;
+   const appDir=slug?join(root,slug,'current'):null;
+   if(slug&&(!existsSync(appDir)))throw new Error('The application directory does not exist for this job.');
+   const command=String(values.command||'').trim();
+   if(!command||command.length>2000||/[\r\n]/.test(command))throw new Error('Invalid job command.');
+   const env={...process.env};
+   for(const item of values.env||[])env[item.key]=item.value;
+   if(!existsSync(appDir||root))mkdirSync(appDir||root,{recursive:true});
+   const result=spawnSync('/bin/sh',['-c',command],{cwd:appDir||root,env,encoding:'utf8',timeout:Math.min(Number(values.timeout)||60,600)*1000,maxBuffer:1024*1024});
+   const status=result.status===0?'ok':(result.error&&result.error.code==='ETIMEDOUT'?'timeout':'failed');
+   return {ok:status==='ok',status,exitCode:result.status,stdout:(result.stdout||'').slice(0,10_000),stderr:(result.stderr||result.error?.message||'').slice(0,4000)};
+  },
   async 'app.delete'(values){
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');
    try{ctl('stop','vps-app-'+values.slug);}catch{}
