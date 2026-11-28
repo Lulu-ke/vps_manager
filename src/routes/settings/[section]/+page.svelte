@@ -4,4 +4,4 @@ import ServerSettings from '$lib/live/ServerSettings.svelte';
 import {isServer} from '$lib/live/client';
 import {page} from '$app/state';
 </script>
-{#if isServer && ['server','security','setup'].includes(page.params.section||'')}<ServerSettings section={page.params.section||'server'} />{:else}<FeaturePage feature="settings" />{/if}
+{#if isServer && ['server','security','setup','backups'].includes(page.params.section||'')}<ServerSettings section={page.params.section||'server'} />{:else}<FeaturePage feature="settings" />{/if}

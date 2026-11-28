@@ -21,6 +21,7 @@ export function createRegistry(store,{now=Date.now}={}){
  CREATE TABLE IF NOT EXISTS github_links(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL UNIQUE, repo TEXT NOT NULL, branch TEXT NOT NULL, has_token INTEGER NOT NULL DEFAULT 0, webhook_digest TEXT NOT NULL, deliveries TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS app_domains(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, hostname TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'app', https TEXT NOT NULL DEFAULT 'none', destination TEXT NOT NULL, created_at INTEGER NOT NULL);`);
  const one=store.one,run=store.run;
+ function listRevisions(slug){const app=one('SELECT id FROM applications WHERE slug=?',slug);if(!app)return [];return db.prepare('SELECT revision,status,source,created_at AS createdAt FROM revisions WHERE app_id=? ORDER BY id DESC LIMIT 20').all(app.id);}
  function application(slug){const app=one('SELECT * FROM applications WHERE slug=?',slug);if(!app)return null;return {...app,currentRevision:app.current_revision};}
  function listApplications(){return db.prepare('SELECT * FROM applications ORDER BY id').all().map(item=>({...item,currentRevision:item.current_revision}))}
  function createApplication(values){
@@ -165,5 +166,5 @@ function secretId(appId,key){return 'appenv.'+appId+'.'+key;}
   db.prepare('DELETE FROM app_domains WHERE id=?').run(domainId);
   return row.hostname;
  }
- return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery,domains,addDomain,updateDomainCertificate,removeDomain};
+ return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,listRevisions,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery,domains,addDomain,updateDomainCertificate,removeDomain};
 }

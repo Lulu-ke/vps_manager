@@ -15,7 +15,7 @@ for name in ['server','installer','build']:
 # The server mode marker must occur in a compiled client chunk, never just in metadata.
 assert any('Passwords are hashed on your VPS.' in p.read_text() for p in (staging/'build').rglob('*.js')), 'Run npm run build:server first.'
 files={p.relative_to(staging).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(staging.rglob('*')) if p.is_file()}
-(staging/'release.json').write_text(json.dumps({'version':version,'mode':'server','files':files},indent=2)+'\n')
+(staging/'release.json').write_text(json.dumps({'version':version,'mode':'server','minPlatform':'0.1.0-alpha.9','files':files},indent=2)+'\n')
 archive=root/'release'/f'vps-manager-{version}.tar.gz'
 with tarfile.open(archive,'w:gz')as tar:
  for path in sorted(staging.rglob('*')):

@@ -1,11 +1,13 @@
 import {createCipheriv,createDecipheriv,createHash,randomBytes,scryptSync} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,chmodSync,writeFileSync,statSync} from 'node:fs';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,chmodSync,writeFileSync,statSync,statfsSync} from 'node:fs';
 import {join,resolve,sep} from 'node:path';
 
 const MAGIC='VPSMANAGER-BACKUP-1\n';
 const KDF={N:1<<15,r:8,p:1,keyLength:32};
 const FILES=['control.sqlite','vault.key','config.json'];
+const WORKLOAD_ENTRY=/^workloads\/[A-Za-z0-9._-]+(\.[A-Za-z0-9]*)*$/;
+export const MAX_WORKLOAD_BYTES=512*1024*1024;
 function derive(passphrase,salt){return scryptSync(passphrase,salt,KDF.keyLength,{N:KDF.N,r:KDF.r,p:KDF.p,maxmem:96*1024*1024});}
 function digest(value){return createHash('sha256').update(value).digest('hex');}
 export function assertPassphrase(passphrase){if(typeof passphrase!=='string'||passphrase.length<12)throw new Error('Provide a backup passphrase of at least 12 characters. It cannot be recovered.');}
@@ -84,11 +86,21 @@ function inspectRestored(directory){
  * Create an encrypted, self-verifying backup: consistent SQLite snapshot,
  * matching vault key and instance configuration, sealed with AES-256-GCM.
  */
-export function createBackup({dataDirectory,configPath,output,passphrase,now=Date.now}={}){
+export function createBackup({dataDirectory,configPath,output,passphrase,now=Date.now,extraFiles={},minFreeBytes}={}){
  assertPassphrase(passphrase);
  if(!existsSync(join(dataDirectory,'control.sqlite')))throw new Error('No control database at '+dataDirectory+'; nothing to back up.');
  const created=new Date(now()).toISOString();
  const files=readEntries(dataDirectory,{configPath});
+ for(const [name,content] of Object.entries(extraFiles)){
+  if(!WORKLOAD_ENTRY.test(name))throw new Error('Refusing backup entry with unexpected name: '+name);
+  if(!(content instanceof Buffer)||!content.length)throw new Error('Workload entry '+name+' is empty.');
+  if(content.length>MAX_WORKLOAD_BYTES)throw new Error('Workload entry '+name+' exceeds the '+Math.round(MAX_WORKLOAD_BYTES/1024/1024)+' MB per-entry limit.');
+  files[name]=content;
+ }
+ if(minFreeBytes!==undefined){
+  let free;try{free=statfsSync(resolve(output,'..')).bavail*statfsSync(resolve(output,'..')).bsize;}catch{free=null;}
+  if(free!==null&&free<minFreeBytes)throw new Error('Not enough free disk space for this backup ('+Math.round(free/1024/1024)+' MB available).');
+ }
  const manifest=manifestOf(files);
  const sealed=seal(files,passphrase,created);
  mkdirSync(resolve(output,'..'),{recursive:true});
@@ -104,7 +116,12 @@ export function verifyBackup({packagePath,passphrase,workDirectory}={}){
  const manifest=requireManifest(payload);
  const work=workDirectory||mkdtempSync('/tmp/vps-manager-verify-');
  try{
-  for(const entry of Object.keys(payload.files)){const target=join(work,entry);writeFileSync(target,Buffer.from(payload.files[entry],'base64'),{mode:0o600});chmodSync(target,0o600);}
+  for(const entry of Object.keys(payload.files)){
+   const target=join(work,entry);
+   if(entry.includes('/'))mkdirSync(resolve(target,'..'),{recursive:true,mode:0o700});
+   writeFileSync(target,Buffer.from(payload.files[entry],'base64'),{mode:0o600});
+   chmodSync(target,0o600);
+  }
   const state=inspectRestored(work);
   return {created:header.created,entries:manifest.map(entry=>entry.name),size:statSync(packagePath).size,...state};
  }finally{rmSync(work,{recursive:true,force:true});}
@@ -118,15 +135,22 @@ export function restoreBackup({packagePath,passphrase,targetDirectory}={}){
  if(existsSync(target)&&(statSync(target).isDirectory()?readdirSync(target).length:1))throw new Error('Restore target already exists and is not empty: '+target);
  const {header,payload}=openPackage(packagePath,passphrase);
  const manifest=requireManifest(payload);
+ const workloadEntries=[];
  for(const entry of manifest){
-  if(!FILES.includes(entry.name))throw new Error('Refusing to restore unexpected entry '+entry.name+'.');
+  if(!FILES.includes(entry.name)&&!WORKLOAD_ENTRY.test(entry.name))throw new Error('Refusing to restore unexpected entry '+entry.name+'.');
+  if(WORKLOAD_ENTRY.test(entry.name))workloadEntries.push(entry);
  }
  mkdirSync(target,{recursive:true,mode:0o700});chmodSync(target,0o700);
  try{
-  for(const entry of Object.keys(payload.files)){const fileTarget=join(target,entry);writeFileSync(fileTarget,Buffer.from(payload.files[entry],'base64'),{mode:0o600});chmodSync(fileTarget,0o600);}
+  for(const entry of Object.keys(payload.files)){
+   const fileTarget=join(target,entry);
+   if(entry.includes('/'))mkdirSync(resolve(fileTarget,'..'),{recursive:true,mode:0o700});
+   writeFileSync(fileTarget,Buffer.from(payload.files[entry],'base64'),{mode:0o600});
+   chmodSync(fileTarget,0o600);
+  }
   const state=inspectRestored(target);
   if(!state.owner)throw new Error('Restored snapshot contains no administrator; refusing to activate an unusable state.');
-  return {target,created:header.created,...state};
+  return {target,created:header.created,workloadEntries:workloadEntries.map(item=>({name:item.name,size:item.size,sha256:item.sha256})),...state};
  }catch(error){rmSync(target,{recursive:true,force:true});throw error;}
 }
 /** Swap an isolated restored directory into the live location, preserving the previous state. */
@@ -151,4 +175,16 @@ export function activateRestored({restoredDirectory,liveDirectory='/var/lib/vps-
  try{renameSync(restored,live);}catch(error){if(previous)renameSync(previous,live);throw error;}
  chmodSync(live,0o700);
  return {activated:true,live,previous,sessionsRevoked:true};
+}
+
+/** Keep the newest `keep` completed backup packages in a directory; returns what was removed. */
+export function pruneBackups({directory,keep,now=Date.now()}={}){
+ if(!Number.isInteger(keep)||keep<1)throw new Error('Retention needs a keep count of at least 1.');
+ const files=readdirSync(directory).filter(name=>name.endsWith('.vpsm')).map(name=>{
+  const full=join(directory,name);
+  return {name,full,at:statSync(full).mtimeMs};
+ }).sort((a,b)=>b.at-a.at);
+ const removed=[];
+ for(const item of files.slice(keep)){rmSync(item.full,{force:true});removed.push(item.name);}
+ return {kept:files.slice(0,keep).map(item=>item.name),removed};
 }

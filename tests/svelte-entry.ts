@@ -17,6 +17,7 @@ export {default as LiveStorage} from '$lib/live/Storage.svelte';
 export {default as LiveJobs} from '$lib/live/Jobs.svelte';
 export {default as LiveSshKeys} from '$lib/live/SshKeys.svelte';
 export {default as LiveMail} from '$lib/live/Mail.svelte';
+export {default as LiveBackups} from '$lib/live/Backups.svelte';
 export {default as LiveWebmail} from '$lib/live/Webmail.svelte';
 
 export {default as LiveMonitoring} from '$lib/live/Monitoring.svelte';

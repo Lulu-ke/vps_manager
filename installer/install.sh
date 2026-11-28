@@ -27,6 +27,45 @@ try:
 except (ValueError,AssertionError):raise SystemExit('Provide the public IPv4 address with --ip.')
 PY
 [[ -f "$source_dir/release.json" && -f "$source_dir/build/index.html" ]] || { echo 'Use the prebuilt server release, not an unbuilt source checkout.' >&2; exit 1; }
+
+# Upgrade compatibility gate: refuse downgrades and releases that need a newer
+# platform than the one currently installed. The previous release stays on disk
+# untouched when this gate or any later step fails, so recovery is a restart.
+current_release=/opt/vps-manager/current/release.json
+if [[ -f "$current_release" ]]; then
+ current_version=$(python3 -c "import json;print(json.load(open('$current_release'))['version'])")
+ new_version=$(python3 -c "import json;print(json.load(open('$source_dir/release.json'))['version'])")
+ new_min=$(python3 -c "import json;print(json.load(open('$source_dir/release.json')).get('minPlatform','0.0.0'))")
+ python3 - "$current_version" "$new_version" "$new_min" <<'PYGATE' || { echo 'Upgrade refused by the compatibility gate; the installed release is unchanged.' >&2; exit 1; }
+import sys,re
+def parse(value):
+    match=re.fullmatch(r'([0-9]+(?:\.[0-9]+){0,3})(?:-([0-9A-Za-z.]+))?',value)
+    if not match: raise SystemExit('unparseable version: '+value)
+    core=tuple(int(part) for part in match.group(1).split('.'))
+    suffix=match.group(2)
+    return core,(suffix.split('.') if suffix else None)
+def key_of(value):
+    core,suffix=parse(value)
+    if suffix is None: return core+(9,),[]
+    parts=[]
+    for segment in suffix:
+        if re.fullmatch(r'[0-9]+',segment): parts.append((0,int(segment)))
+        else: parts.append((1,segment))
+    return core+(0,),parts
+def padded_pair(left,right):
+    width=max(len(left),len(right))
+    return left+[(0,0)]*(width-len(left)),right+[(0,0)]*(width-len(right))
+current_raw,new_raw,min_raw=sys.argv[1],sys.argv[2],sys.argv[3]
+current_core,current_pre=key_of(current_raw)
+new_core,new_pre=key_of(new_raw)
+if (new_core,new_pre)<(current_core,current_pre):
+    raise SystemExit('downgrade refused: installed '+current_raw+' is newer than '+new_raw)
+min_core,min_pre=key_of(min_raw) if min_raw!='0.0.0' else ((0,),(9,))
+if (current_core,current_pre)<(min_core,min_pre):
+    raise SystemExit('release '+new_raw+' needs platform >= '+min_raw+'; installed '+current_raw)
+print('compatible')
+PYGATE
+fi
 release_id="$(python3 - "$source_dir" <<'PY'
 import pathlib,hashlib,json,sys,re
 root=pathlib.Path(sys.argv[1]).resolve();manifest=json.loads((root/'release.json').read_text())

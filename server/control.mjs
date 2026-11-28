@@ -1,10 +1,12 @@
 import http from 'node:http';
-import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream} from 'node:fs';
+import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream,readdirSync,mkdirSync} from 'node:fs';
 import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {parseCron} from './cron.mjs';
+import {createBackup,verifyBackup,pruneBackups} from './backup.mjs';
 import {sendMail} from './smtp.mjs';
+import {fairOrder} from './fairness.mjs';
 import {parseMessage} from './mailmime.mjs';
 import {isDirectExecution} from './entrypoint.mjs';
 import {createHash,createHmac,randomBytes} from 'node:crypto';
@@ -51,7 +53,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    else store.run('UPDATE jobs SET running=0 WHERE id=?',job.id);
   }
  }
- let schedulerTimer=null;
+ let schedulerTimer=null,backupTimer=null;
  const jobTimers=[];
  function tickScheduler(){
   try{
@@ -71,6 +73,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  async function drainQueue(){
   if(draining)return;draining=true;
   try{
+   pending.splice(0,pending.length,...fairOrder(pending));
    while(pending.length){
     const job=pending.shift();
     let result=null;
@@ -97,7 +100,82 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  function requireSession(req,kind='owner',csrf=false){const raw=rawCookie(req),current=store.session(raw);if(!current||current.kind!==kind)throw fault(401,'authentication_required','Sign in to continue.');if(csrf&&!equal(req.headers['x-csrf-token'],current.csrfToken))throw fault(403,'invalid_csrf','Refresh this page and try again.');return {raw,...current};}
  async function body(req,limit=8192){if(!(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw fault(415,'json_required','Send a JSON request.');let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw fault(413,'request_too_large','The request is too large.');chunks.push(chunk);}try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();return parsed;}catch{throw fault(400,'invalid_json','The request is not valid JSON.');}}
  async function passwordWork(fn){if(hashing)throw fault(429,'authentication_busy','Another sign-in is being checked. Try again shortly.');hashing=true;try{return await fn();}finally{hashing=false;}}
+ function pushOffhost(file){
+  const raw=store.getSecret('backup.offhost');
+  if(!raw)return Promise.reject(new Error('No off-host destination configured.'));
+  const destination=JSON.parse(raw);
+  return workload.call('backup.push',{file,destination,keyB64:store.getSecret('backup.offhost.key')||''});
+ }
+ async function evaluateAlerts(){
+  let agentState=null;
+  try{agentState=await agent();}catch{}
+  if(agentState){
+   const disk=agentState.disk?.percent??agentState.diskPercent??null;
+   if(disk!==null&&disk>=90)store.setAlert('disk','warning','Disk usage is '+Math.round(disk)+'% — free space before the next backup or deploy.');
+   else store.resolveAlert('disk');
+   const failed=(agentState.services||[]).filter(service=>service.state&&!['active','inactive'].includes(service.state));
+   if(failed.length)store.setAlert('services','warning','Services not active: '+failed.map(service=>service.name).join(', '));
+   else store.resolveAlert('services');
+  }
+  const last=Number(store.getSecret('backup.last')||0);
+  if(store.one('SELECT ready FROM settings WHERE id=1')?.ready){
+   if(!last||Date.now()-last>3*24*3600_000)store.setAlert('backup','warning','No successful backup in more than three days. Create one and test a restore.');
+   else store.resolveAlert('backup');
+  }
+  store.recordSample({cpu:agentState?.cpuPercent??null,memory:agentState?.memoryPercent??null,disk:agentState?.disk?.percent??agentState?.diskPercent??null,load:agentState?.load??null});
+  if(config.notifier){
+   const open=store.listAlerts().filter(alert=>!alert.resolvedAt&&alert.severity!=='info');
+   if(open.length)try{await config.notifier({alerts:open.map(alert=>({rule:alert.rule,severity:alert.severity,message:alert.message}))});}catch{}
+  }
+ }
+ function tickBackupSchedule(){
+  const raw=store.getSecret('backup.schedule');
+  if(!raw)return;
+  let parsed;try{parsed=JSON.parse(raw);}catch{return;}
+  if(!parsed.enabled)return;
+  const now=new Date();
+  const lastRun=Number(store.getSecret('backup.schedule.last')||0);
+  if(now.getHours()!==Number(parsed.hour)||now.getDate()===new Date(lastRun).getDate())return;
+  store.setSecret('backup.schedule.last',String(Date.now()));
+  const passphrase=store.getSecret('backup.passphrase');
+  if(!passphrase)return;
+  Promise.resolve().then(async()=>{
+   const values={passphrase,includeWorkloads:parsed.includeWorkloads!==false};
+   await createBackupViaApi(values);
+   const backupDir=config.backupDirectory||'/var/backups/vps-manager';
+   pruneBackups({directory:backupDir,keep:Number(parsed.keep)||3});
+  }).catch(error=>{store.setAlert('backup','warning','Scheduled backup failed: '+String(error.message).slice(0,140));});
+ }
+ async function createBackupViaApi(values){
+  // Internal path for the scheduler: mirrors POST /api/backup without a request.
+  const backupDir=config.backupDirectory||'/var/backups/vps-manager';
+  const extraFiles={};
+  if(values.includeWorkloads!==false){
+   const storage=await workload.call('backup.volume',{kind:'storage'}).catch(()=>null);
+   if(storage&&!storage.empty)extraFiles['workloads/storage.tgz']=Buffer.from(storage.content,'base64');
+   for(const database of store.db.prepare('SELECT * FROM databases').all()){
+    const dump=await workload.call('backup.dump',{engine:database.engine,name:database.name,password:store.getSecret('database.'+database.id)}).catch(()=>null);
+    if(dump)extraFiles['workloads/db-'+database.engine+'-'+database.name+'.sql']=Buffer.from(dump.content,'base64');
+   }
+   for(const app of registry.listApplications()){
+    const volume=await workload.call('backup.volume',{kind:'app',slug:app.slug}).catch(()=>null);
+    if(volume&&!volume.empty)extraFiles['workloads/app-'+app.slug+'.tgz']=Buffer.from(volume.content,'base64');
+   }
+   for(const domain of store.db.prepare('SELECT domain FROM mail_domains').all()){
+    const volume=await workload.call('backup.volume',{kind:'mail',domain:domain.domain}).catch(()=>null);
+    if(volume&&!volume.empty)extraFiles['workloads/mail-'+domain.domain+'.tgz']=Buffer.from(volume.content,'base64');
+   }
+  }
+  mkdirSync(backupDir,{recursive:true,mode:0o700});
+  const name='vpsm-'+new Date().toISOString().replace(/[:.]/g,'-')+'.vpsm';
+  const result=createBackup({dataDirectory:config.dataDirectory,configPath:config.configPath||'/etc/vps-manager/config.json',output:join(backupDir,name),passphrase:values.passphrase,extraFiles});
+  store.setSecret('backup.last',String(Date.now()));
+  store.audit('backup.created');
+  if(store.getSecret('backup.offhost'))await pushOffhost(join(backupDir,name)).catch(()=>{});
+  return result;
+ }
  if(config.jobsScheduler!==false)schedulerTimer=setInterval(tickScheduler,20_000);if(config.jobsScheduler!==false)schedulerTimer.unref?.();
+ if(config.backupScheduler!==false)backupTimer=setInterval(tickBackupSchedule,10*60_000);if(config.backupScheduler!==false)backupTimer.unref?.();
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',csp);res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   try{
@@ -249,6 +327,22 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      if(!result.ok)throw fault(500,'rollback_failed',result.error||'The rollback could not be applied.');
      store.audit('app.rolled_back');
      return send(res,200,{ok:true,slug,currentRevision:values.revision});
+    }
+    if(req.method==='GET'&&/^\/api\/applications\/[^/]+\/revisions$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]);
+     const app=registry.application(slug);
+     if(!app)throw fault(404,'unknown_app','That application does not exist.');
+     return send(res,200,{revisions:registry.listRevisions(slug)});
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/disk$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]);
+     const app=registry.application(slug);
+     if(!app)throw fault(404,'unknown_app','That application does not exist.');
+     const budgetMB=Math.min(Math.max(Number(values.budgetMB)||1024,64),20480);
+     const usage=await workload.call('disk.usage',{path:join(config.workDirectory||'/var/lib/vps-manager-work',slug)}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+     return send(res,200,{bytes:usage.bytes,budgetMB,overBudget:usage.bytes>budgetMB*1024*1024});
     }
     if(req.method==='PUT'&&/^\/api\/applications\/[^/]+\/env$/.test(path)){
      requireSession(req,'owner',true);
@@ -566,6 +660,145 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(404,'not_implemented','This operation is not connected yet.');
     }
+    if(path.startsWith('/api/backup')||path.startsWith('/api/server/ops')){
+     requireSession(req,'owner',true);
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):await body(req,32*1024*1024);
+     const backupDir=config.backupDirectory||'/var/backups/vps-manager';
+     const backupJson=()=>{const raw=store.getSecret('backup.settings');try{return JSON.parse(raw||'{}');}catch{return {}}};
+     const schedule=()=>{const raw=store.getSecret('backup.schedule');try{return JSON.parse(raw||'{}');}catch{return {}}};
+     if(req.method==='POST'&&path==='/api/backup'){
+      const includeWorkloads=values.includeWorkloads!==false;
+      const extraFiles={};
+      if(includeWorkloads){
+       const storage=await workload.call('backup.volume',{kind:'storage'}).catch(error=>{throw fault(503,'backup_failed','Storage volume: '+error.message);});
+       if(!storage.empty)extraFiles['workloads/storage.tgz']=Buffer.from(storage.content,'base64');
+       for(const database of store.db.prepare('SELECT * FROM databases').all()){
+        const password=store.getSecret('database.'+database.id);
+        const dump=await workload.call('backup.dump',{engine:database.engine,name:database.name,password}).catch(error=>{throw fault(503,'backup_failed',database.engine+' '+database.name+': '+error.message);});
+        extraFiles['workloads/db-'+database.engine+'-'+database.name+'.sql']=Buffer.from(dump.content,'base64');
+       }
+       for(const app of registry.listApplications()){
+        const volume=await workload.call('backup.volume',{kind:'app',slug:app.slug}).catch(error=>{throw fault(503,'backup_failed','App '+app.slug+': '+error.message);});
+        if(!volume.empty)extraFiles['workloads/app-'+app.slug+'.tgz']=Buffer.from(volume.content,'base64');
+       }
+       for(const domain of store.db.prepare('SELECT domain FROM mail_domains').all()){
+        const volume=await workload.call('backup.volume',{kind:'mail',domain:domain.domain}).catch(error=>{throw fault(503,'backup_failed','Mail '+domain.domain+': '+error.message);});
+        if(!volume.empty)extraFiles['workloads/mail-'+domain.domain+'.tgz']=Buffer.from(volume.content,'base64');
+       }
+      }
+      mkdirSync(backupDir,{recursive:true,mode:0o700});
+      const name='vpsm-'+new Date().toISOString().replace(/[:.]/g,'-')+'.vpsm';
+      const result=createBackup({dataDirectory:config.dataDirectory,configPath:config.configPath||'/etc/vps-manager/config.json',output:join(backupDir,name),passphrase:String(values.passphrase||''),extraFiles});
+      store.setSecret('backup.last',String(Date.now()));
+      store.audit('backup.created');
+      const offhost=schedule().offhost!==false&&store.getSecret('backup.offhost');
+      if(offhost){await pushOffhost(join(backupDir,name)).catch(()=>{});}
+      return send(res,201,{...result,workloadEntries:Object.keys(extraFiles)});
+     }
+     if(req.method==='GET'&&path==='/api/backup'){
+      const files=existsSync(backupDir)?readdirSync(backupDir).filter(name=>name.endsWith('.vpsm')).map(name=>{
+       const full=join(backupDir,name);
+       return {name,size:statSync(full).size,created:statSync(full).mtimeMs};
+      }).sort((a,b)=>b.created-a.created):[];
+      const storedSchedule=schedule();
+      const offhost=store.getSecret('backup.offhost');
+      let destination=null;
+      if(offhost){try{const parsed=JSON.parse(offhost);destination={host:parsed.host,user:parsed.user,path:parsed.path,port:parsed.port};}catch{}}
+      return send(res,200,{files,lastBackupAt:Number(store.getSecret('backup.last')||0),schedule:storedSchedule,destination});
+     }
+     if(req.method==='POST'&&path==='/api/backup/verify'){
+      const file=String(values.file||'');
+      if(file.includes('..')||!file.endsWith('.vpsm'))throw fault(400,'invalid_backup','Choose a backup file from the list.');
+      let result;
+      try{result=verifyBackup({packagePath:join(backupDir,file),passphrase:String(values.passphrase||'')});}
+      catch(error){
+       const message=String(error.message||'');
+       if(message.includes('passphrase is wrong')||message.includes('passphrase of at least'))throw fault(401,'backup_unauthorized',message);
+       throw fault(400,'backup_invalid',message);
+      }
+      return send(res,200,{...result,workloadEntries:result.entries.filter(name=>name.startsWith('workloads/'))});
+     }
+     if(req.method==='POST'&&path==='/api/backup/prune'){
+      const keep=Math.min(Math.max(Number(values.keep)||3,1),30);
+      mkdirSync(backupDir,{recursive:true});
+      const result=pruneBackups({directory:backupDir,keep});
+      store.audit('backup.pruned');
+      return send(res,200,result);
+     }
+     if(req.method==='PUT'&&path==='/api/backup/schedule'){
+      const hour=Math.min(Math.max(Number(values.hour),0)||3,23);
+      const keep=Math.min(Math.max(Number(values.keep)||3,1),30);
+      const passphrase=String(values.passphrase||'');
+      if(values.enabled!==false&&passphrase.length<12)throw fault(400,'weak_passphrase','Unattended backups need a stored passphrase of at least 12 characters (encrypted with the vault key).');
+      store.setSecret('backup.schedule',JSON.stringify({enabled:values.enabled!==false,hour,keep,includeWorkloads:values.includeWorkloads!==false}));
+      if(values.enabled!==false)store.setSecret('backup.passphrase',passphrase);
+      store.audit('backup.schedule_updated');
+      return send(res,200,{ok:true,schedule:{enabled:values.enabled!==false,hour,keep,includeWorkloads:values.includeWorkloads!==false}});
+     }
+     if(req.method==='PUT'&&path==='/api/backup/offhost'){
+      const host=String(values.host||'').trim(),user=String(values.user||'').trim(),pathValue=String(values.path||'').trim();
+      if(!/^[A-Za-z0-9._-]+$/.test(host)||!user||!pathValue)throw fault(400,'invalid_destination','Provide the off-host host, user and path.');
+      const keyB64=String(values.keyB64||'');
+      if(!keyB64)throw fault(400,'invalid_key','Provide the SSH private key for the off-host copy.');
+      store.setSecret('backup.offhost',JSON.stringify({host,user,path:pathValue,port:Number(values.port)||22}));
+      store.setSecret('backup.offhost.key',keyB64);
+      store.audit('backup.offhost_configured');
+      return send(res,200,{ok:true});
+     }
+     if(req.method==='POST'&&path==='/api/backup/offhost/test'){
+      const files=existsSync(backupDir)?readdirSync(backupDir).filter(name=>name.endsWith('.vpsm')).sort():[];
+      if(!files.length)throw fault(400,'no_backup','Create a backup before testing the off-host copy.');
+      await pushOffhost(join(backupDir,files[files.length-1]));
+      store.audit('backup.offhost_tested');
+      return send(res,200,{ok:true,file:files[files.length-1]});
+     }
+     throw fault(404,'not_implemented','Unknown backup operation.');
+    }
+    if(path==='/api/server/history'||path==='/api/server/alerts'||path==='/api/server/benchmark'||path==='/api/server/logs/configure'||path==='/api/audit'||path==='/api/auth/sessions'||/^\/api\/auth\/sessions\//.test(path)){
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req,1024*1024);
+     if(req.method==='GET'&&path==='/api/server/history'){
+      requireSession(req);
+      return send(res,200,{samples:store.listSamples(120),benchmarks:store.listBenchmarks()});
+     }
+     if(req.method==='GET'&&path==='/api/server/alerts'){
+      requireSession(req);
+      await evaluateAlerts();
+      return send(res,200,{alerts:store.listAlerts()});
+     }
+     if(req.method==='POST'&&path==='/api/server/benchmark'){
+      requireSession(req,'owner',true);
+      const result=await workload.call('benchmark',{concurrency:Number(values.concurrency)||4}).catch(error=>{throw fault(503,'benchmark_failed',error.message);});
+      const id=store.recordBenchmark({hashingMBps:result.hashingMBps,concurrency:result.concurrency,rounds:result.concurrentRoundsMs});
+      store.audit('server.benchmarked');
+      return send(res,200,{id,hashingMBps:result.hashingMBps,concurrency:result.concurrency,rounds:result.concurrentRoundsMs});
+     }
+     if(req.method==='POST'&&path==='/api/server/logs/configure'){
+      requireSession(req,'owner',true);
+      const result=await workload.call('logs.configure',{journalMaxUse:String(values.journalMaxUse||'200M')}).catch(error=>{throw fault(503,'logs_failed',error.message);});
+      store.audit('server.logs_configured');
+      return send(res,200,{ok:true,paths:result});
+     }
+     if(req.method==='GET'&&path==='/api/audit'){
+      requireSession(req,'owner',true);
+      const verification=store.verifyAudit();
+      return send(res,200,{verification,entries:store.db.prepare('SELECT id,event,at FROM audit ORDER BY id DESC LIMIT 100').all()});
+     }
+     if(req.method==='GET'&&path==='/api/auth/sessions'){
+      const current=requireSession(req,'owner',true);
+      return send(res,200,{sessions:store.listSessions().map(row=>({...row,digest:row.digest.slice(0,8)+'…',revocable:true,isCurrent:row.digest===current.digest}))});
+     }
+     if(req.method==='DELETE'&&/^\/api\/auth\/sessions\/[0-9a-f]{8}$/.test(path)){
+      const current=requireSession(req,'owner',true);
+      const prefix=path.split('/')[4];
+      const match=store.listSessions().find(row=>row.digest.startsWith(prefix)&&row.kind==='owner');
+      if(!match)throw fault(404,'unknown_session','That session is no longer active.');
+      if(match.digest===current.digest)throw fault(400,'current_session','Sign out instead of revoking the session you are using.');
+      store.run('DELETE FROM sessions WHERE digest=?',match.digest);
+      store.audit('session.revoked');
+      return send(res,200,{ok:true});
+     }
+     throw fault(404,'not_implemented','Unknown server operation.');
+    }
     if(path.startsWith('/api/mail')||path.startsWith('/api/webmail')){
      const mailCookieName='__Host-vps_mail_session';
      const rawMailCookie=(req.headers.cookie||'').split(/;\s*/).find(entry=>entry.startsWith(mailCookieName+'='))?.split('=')[1];
@@ -742,6 +975,6 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
- return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
+ return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);if(backupTimer)clearInterval(backupTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
 }
 if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

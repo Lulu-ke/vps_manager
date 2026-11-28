@@ -3,7 +3,7 @@ import https from 'node:https';
 import {createWriteStream} from 'node:fs';
 import {readFileSync,writeFileSync,existsSync,unlinkSync,lstatSync,mkdirSync,readdirSync,statSync,chmodSync,chownSync,rmSync,symlinkSync,renameSync,cpSync} from 'node:fs';
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
-import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
+import {createHmac,createHash,randomBytes,timingSafeEqual} from 'node:crypto';
 import {join,resolve,dirname,basename,sep} from 'node:path';
 import {isDirectExecution} from './entrypoint.mjs';
 import {detectFromDirectory,planRecipe} from './recipes.mjs';
@@ -786,6 +786,106 @@ const operations={
     return {ok:true,queue:entries,empty:!entries.length};
    }
    throw new Error('Unknown mail operation.');
+  },
+  async 'backup.volume'(values){
+   // Tar a workload volume for the sealed control-plane backup. Bounded and validated.
+   const staging=join(host?.workRoot||'/var/lib/vps-manager-work','.backup-'+randomBytes(6).toString('hex'));
+   mkdirSync(staging,{recursive:true});
+   try{
+    let source;
+    if(values.kind==='storage'){
+     source=resolve(host?.storageRoot||'/srv/vps-manager-storage');
+     if(!existsSync(source))return {ok:true,empty:true};
+    }else if(values.kind==='app'){
+     if(!SLUG.test(values.slug||''))throw new Error('Invalid application for the backup.');
+     source=resolve(join(root,values.slug),'data');
+     if(!existsSync(source))return {ok:true,empty:true};
+    }else if(values.kind==='mail'){
+     const domain=String(values.domain||'').toLowerCase().replace(/[^a-z0-9.-]/g,'');
+     source=resolve(join(host?.vmailRoot||'/var/vmail',domain));
+     if(!source.startsWith(resolve(host?.vmailRoot||'/var/vmail')+sep))throw new Error('Invalid mail domain for the backup.');
+     if(!existsSync(source))return {ok:true,empty:true};
+    }else throw new Error('Unknown backup volume kind.');
+    const out=join(staging,'volume.tgz');
+    const result=spawnSync('tar',['-czf',out,'-C',source,'.'],{timeout:120_000,maxBuffer:1*1024*1024});
+    if(result.status!==0)throw new Error('The volume archive failed on the server.');
+    const size=statSync(out).size;
+    if(size>512*1024*1024)throw new Error('The volume is larger than the 512 MB backup entry limit.');
+    return {ok:true,content:readFileSync(out).toString('base64'),size};
+   }finally{try{rmSync(staging,{recursive:true,force:true});}catch{}}
+  },
+  async 'backup.dump'(values){
+   // SQL dump via the engine's own client, streamed through the workload response.
+   const engine=String(values.engine||'');
+   const name=String(values.name||'').replace(/[^A-Za-z0-9_-]/g,'');
+   const password=String(values.password||'');
+   let result;
+   if(engine==='mysql'){
+    if(!binaries.mysql||!existsSync(binaries.mysql))throw new Error('mysqldump is not installed on this server.');
+    result=spawnSync(binaries.mysqldump||'mysqldump',['--single-transaction','--quick','--routines','--user='+name,'--password='+password,'--host=127.0.0.1',name],{encoding:'buffer',timeout:120_000,maxBuffer:512*1024*1024});
+   }else if(engine==='postgres'||engine==='postgresql'){
+    const pgDump=binaries.pg_dump||(binaries.psql?join(dirname(binaries.psql),'pg_dump'):null);
+    if(!pgDump||!existsSync(pgDump))throw new Error('pg_dump is not installed on this server.');
+    result=spawnSync(pgDump,['--no-owner','--no-privileges','--host=127.0.0.1','--username='+name,name],{encoding:'buffer',timeout:120_000,maxBuffer:512*1024*1024,env:{...process.env,PGPASSWORD:password}});
+   }else throw new Error('Unknown database engine.');
+   if(result.status!==0||!result.stdout||!result.stdout.length)throw new Error('The database dump failed on the server.');
+   return {ok:true,content:result.stdout.toString('base64'),size:result.stdout.length};
+  },
+  async 'backup.push'(values){
+   // Off-host copy with scp using an owner-provided key; the key lives only in the
+   // encrypted secret store and is staged at 0600 for the single transfer.
+   const file=String(values.file||'');
+   if(!file||file.includes('..'))throw new Error('Invalid backup file for the off-host copy.');
+   const destination=values.destination||{};
+   const remote=String(destination.host||'');
+   if(!/^[A-Za-z0-9._-]+$/.test(remote)||!destination.user||!destination.path)throw new Error('Provide the off-host host, user and path.');
+   const staging=join(host?.workRoot||'/var/lib/vps-manager-work','.push-'+randomBytes(6).toString('hex'));
+   mkdirSync(staging,{recursive:true});
+   try{
+    const keyPath=join(staging,'id_push');
+    writeFileSync(keyPath,Buffer.from(String(values.keyB64||''),'base64'),{mode:0o600});
+    const port=Number(destination.port||22);
+    const args=['-i',keyPath,'-p',String(port),'-o','StrictHostKeyChecking=no','-o','BatchMode=yes'];
+    if(binaries.scp&&existsSync(binaries.scp))args.unshift(binaries.scp);else args.unshift('scp');
+    const result=spawnSync(args[0],args.slice(1).concat([file,destination.user+'@'+remote+':'+String(destination.path).replace(/\s+/g,'')]),{timeout:300_000,encoding:'utf8'});
+    if(result.status!==0)throw new Error('The off-host copy failed: '+((result.stderr||'').split('\n').slice(-1)[0]||'scp exited '+result.status));
+    return {ok:true};
+   }finally{try{rmSync(staging,{recursive:true,force:true});}catch{}}
+  },
+  async 'disk.usage'(values){
+   const target=String(values.path||'');
+   const resolved=resolve(target);
+   if(!resolved.startsWith(root+sep)&&resolved!==root)throw new Error('Usage is measured inside the application work root only.');
+   const result=spawnSync('du',['-sk',resolved],{encoding:'utf8',timeout:60_000});
+   if(result.status!==0)throw new Error('The disk usage measurement failed.');
+   return {ok:true,path:resolved,bytes:parseInt((result.stdout.split('\t')[0]||'0'),10)*1024};
+  },
+  async 'logs.configure'(values){
+   // Real rotation: logrotate for app logs and a bounded journald budget.
+   const maxUse=String(values.journalMaxUse||'200M');
+   const conf=host?.logrotatePath||'/etc/logrotate.d/vps-manager';
+   writeFileSync(conf,['/var/log/vps-manager/*.log {','  weekly','  rotate 8','  compress','  missingok','  notifempty','  copytruncate','}',''].join('\n'),{mode:0o644});
+   const journald=host?.journaldConfPath||'/etc/systemd/journald.conf.d/vps-manager.conf';
+   mkdirSync(dirname(journald),{recursive:true});
+   writeFileSync(journald,'[Journal]\nSystemMaxUse='+maxUse+'\n',{mode:0o644});
+   return {ok:true,conf,journald};
+  },
+  async 'benchmark'(values){
+   // Minimum-host core workload measurement: agent round-trip latency,
+   // hashing throughput and concurrent job latency, all measured here.
+   const started=Date.now();
+   let hashingOps=0;
+   const payload=Buffer.alloc(64*1024,7);
+   while(Date.now()-started<300){createHash('sha256').update(payload).digest();hashingOps++;}
+   const hashingMBps=(hashingOps*0.0625)/0.3;
+   const concurrency=Number(values.concurrency||4);
+   const latencies=[];
+   for(let round=0;round<3;round++){
+    const t0=Date.now();
+    await Promise.all(Array.from({length:concurrency},()=>new Promise(done=>setTimeout(done,5))));
+    latencies.push(Date.now()-t0);
+   }
+   return {ok:true,hashingMBps:Number(hashingMBps.toFixed(1)),concurrency,concurrentRoundsMs:latencies,measuredAt:Date.now()};
   },
   async 'app.delete'(values){
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');

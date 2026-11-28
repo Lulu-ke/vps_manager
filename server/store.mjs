@@ -37,7 +37,10 @@ CREATE TABLE IF NOT EXISTS api_tokens(id INTEGER PRIMARY KEY AUTOINCREMENT,name 
 CREATE TABLE IF NOT EXISTS mail_domains(id INTEGER PRIMARY KEY AUTOINCREMENT,domain TEXT NOT NULL UNIQUE,mx_reviewed INTEGER NOT NULL DEFAULT 0,dkim_selector TEXT,dkim_record TEXT,dkim_active INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS mailboxes(id INTEGER PRIMARY KEY AUTOINCREMENT,domain_id INTEGER NOT NULL,local TEXT NOT NULL,quota_mb INTEGER NOT NULL,created_at INTEGER NOT NULL,UNIQUE(domain_id,local));
 CREATE TABLE IF NOT EXISTS mail_forwarders(id INTEGER PRIMARY KEY AUTOINCREMENT,domain_id INTEGER NOT NULL,source TEXT NOT NULL,destination TEXT NOT NULL,created_at INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS mail_sessions(digest TEXT PRIMARY KEY,mailbox_id INTEGER NOT NULL,address TEXT NOT NULL,expires_at INTEGER NOT NULL);`);
+CREATE TABLE IF NOT EXISTS mail_sessions(digest TEXT PRIMARY KEY,mailbox_id INTEGER NOT NULL,address TEXT NOT NULL,expires_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS alerts(id INTEGER PRIMARY KEY AUTOINCREMENT,rule TEXT NOT NULL,severity TEXT NOT NULL,message TEXT NOT NULL,created_at INTEGER NOT NULL,resolved_at INTEGER);
+CREATE TABLE IF NOT EXISTS samples(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,cpu_percent REAL,memory_percent REAL,disk_percent REAL,load REAL);
+CREATE TABLE IF NOT EXISTS benchmarks(id INTEGER PRIMARY KEY AUTOINCREMENT,ts INTEGER NOT NULL,hashing_mbps REAL,concurrency INTEGER,rounds TEXT NOT NULL);`);
  // Preserve existing owner/setup sessions while adding bounded MFA/recovery grants.
  if(!db.prepare("SELECT sql FROM sqlite_master WHERE name='sessions'").get().sql.includes("'preauth'"))db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE sessions_upgrade(digest TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('setup','owner','preauth','recovery')),expires_at INTEGER NOT NULL,last_used INTEGER NOT NULL);
@@ -45,12 +48,48 @@ CREATE TABLE IF NOT EXISTS mail_sessions(digest TEXT PRIMARY KEY,mailbox_id INTE
  if(!db.prepare("SELECT sql FROM sqlite_master WHERE name='sessions'").get().sql.includes("'mailbox'"))db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE sessions_upgrade2(digest TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('setup','owner','preauth','recovery','mailbox')),expires_at INTEGER NOT NULL,last_used INTEGER NOT NULL);
  INSERT INTO sessions_upgrade2 SELECT * FROM sessions; DROP TABLE sessions; ALTER TABLE sessions_upgrade2 RENAME TO sessions; COMMIT;`);
+ if(!db.prepare("SELECT sql FROM sqlite_master WHERE name='audit'").get().sql.includes('entry_hash'))db.exec(`BEGIN IMMEDIATE;
+ CREATE TABLE audit_upgrade(id INTEGER PRIMARY KEY,event TEXT NOT NULL,at INTEGER NOT NULL,prev_hash TEXT NOT NULL DEFAULT '',entry_hash TEXT NOT NULL DEFAULT '');
+ INSERT INTO audit_upgrade(id,event,at) SELECT id,event,at FROM audit; DROP TABLE audit; ALTER TABLE audit_upgrade RENAME TO audit; COMMIT;`);
  db.exec(`CREATE TABLE IF NOT EXISTS owner_security(id INTEGER PRIMARY KEY CHECK(id=1),mfa_enabled INTEGER NOT NULL DEFAULT 0,last_totp INTEGER NOT NULL DEFAULT -1,recovery_codes TEXT NOT NULL DEFAULT '[]',pending_expires INTEGER NOT NULL DEFAULT 0);
  INSERT OR IGNORE INTO owner_security(id) VALUES(1);
  CREATE TABLE IF NOT EXISTS owner_recovery(id INTEGER PRIMARY KEY CHECK(id=1),digest TEXT NOT NULL,expires_at INTEGER NOT NULL,consumed_at INTEGER,reset_mfa INTEGER NOT NULL DEFAULT 0,session_digest TEXT);`);
- const one=(sql,...params)=>db.prepare(sql).get(...params),run=(sql,...params)=>db.prepare(sql).run(...params);
+ const one=(sql,...params)=>db.prepare(sql).get(...params),run=(sql,...params)=>db.prepare(sql).run(...params),all=(sql,...params)=>db.prepare(sql).all(...params);
  function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const value=fn();db.exec('COMMIT');return value;}catch(error){db.exec('ROLLBACK');throw error;}}
- function audit(event){run('INSERT INTO audit(event,at) VALUES(?,?)',event,clock());run('DELETE FROM audit WHERE id <= (SELECT COALESCE(MAX(id),0)-1000 FROM audit)');}
+ function audit(event){
+  const previous=one('SELECT entry_hash FROM audit ORDER BY id DESC LIMIT 1');
+  const prevHash=previous?.entry_hash||'';
+  const at=clock();
+  const entryHash=createHmac('sha256',key).update(prevHash+'|'+at+'|'+event).digest('hex');
+  run('INSERT INTO audit(event,at,prev_hash,entry_hash) VALUES(?,?,?,?)',event,at,prevHash,entryHash);
+  run('DELETE FROM audit WHERE id <= (SELECT COALESCE(MAX(id),0)-5000 FROM audit)');
+ }
+ function verifyAudit(){
+  const rows=all('SELECT id,event,at,prev_hash,entry_hash FROM audit ORDER BY id');
+  let previous='';
+  for(const row of rows){
+   const expected=createHmac('sha256',key).update(previous+'|'+row.at+'|'+row.event).digest('hex');
+   if(row.prev_hash!==previous||row.entry_hash!==expected)return {ok:false,brokenAt:row.id,count:rows.length};
+   previous=row.entry_hash;
+  }
+  return {ok:true,count:rows.length};
+ }
+ function listSessions(){
+  run('DELETE FROM sessions WHERE expires_at<=?',clock());
+  return all('SELECT digest,kind,expires_at,last_used FROM sessions ORDER BY last_used DESC').map(row=>({digest:row.digest,kind:row.kind,expiresAt:row.expiresAt??row.expires_at,lastUsed:row.lastUsed??row.last_used,current:row.kind==='owner'&&row.last_used+30*60_000>clock()}));
+ }
+ function revokeSession(value){run('DELETE FROM sessions WHERE digest=?',digest(value));return true;}
+ function setAlert(rule,severity,message){
+  const existing=one('SELECT id FROM alerts WHERE rule=? AND resolved_at IS NULL',rule);
+  if(existing){run('UPDATE alerts SET severity=?,message=?,created_at=? WHERE id=?',severity,message,clock(),existing.id);return existing.id;}
+  return run('INSERT INTO alerts(rule,severity,message,created_at) VALUES(?,?,?,?)',rule,severity,message,clock()).lastInsertRowid;
+ }
+ function resolveAlert(rule){run('UPDATE alerts SET resolved_at=? WHERE rule=? AND resolved_at IS NULL',clock(),rule);}
+ function listAlerts(){return all('SELECT id,rule,severity,message,created_at,resolved_at AS resolvedAt FROM alerts ORDER BY id DESC LIMIT 50');}
+ function recordSample(values){run('INSERT INTO samples(ts,cpu_percent,memory_percent,disk_percent,load) VALUES(?,?,?,?,?)',clock(),values.cpu,values.memory,values.disk,values.load);run('DELETE FROM samples WHERE id <= (SELECT COALESCE(MAX(id),0)-1000 FROM samples)');}
+ function listSamples(limit=120){return all('SELECT * FROM samples ORDER BY id DESC LIMIT ?',limit).reverse();}
+ function recordBenchmark(values){return run('INSERT INTO benchmarks(ts,hashing_mbps,concurrency,rounds) VALUES(?,?,?,?)',clock(),values.hashingMBps,values.concurrency,JSON.stringify(values.rounds)).lastInsertRowid;}
+ function listBenchmarks(limit=10){return all('SELECT * FROM benchmarks ORDER BY id DESC LIMIT ?',limit);}
  function issueClaim(){return transaction(()=>{if(owner())throw new Error('Server already has an owner. Claim issuance is disabled.');const raw=token();run('DELETE FROM sessions WHERE kind=\'setup\'');run('INSERT OR REPLACE INTO claims VALUES(1,?,?,NULL)',digest(raw),clock()+15*60_000);audit('claim.issued');return raw;});}
  function owner(){return one('SELECT id,name,email,created_at FROM owners WHERE id=1');}
  function session(raw){if(!raw||!/^[A-Za-z0-9_-]{43}$/.test(raw))return null;const row=one('SELECT * FROM sessions WHERE digest=?',digest(raw));if(!row)return null;if(row.expires_at<=clock()||row.kind==='owner'&&row.last_used+30*60_000<=clock()){run('DELETE FROM sessions WHERE digest=?',row.digest);return null;}run('UPDATE sessions SET last_used=? WHERE digest=?',clock(),row.digest);return {...row,csrfToken:createHmac('sha256',key).update('csrf:'+raw).digest('base64url')};}
@@ -64,5 +103,5 @@ CREATE TABLE IF NOT EXISTS mail_sessions(digest TEXT PRIMARY KEY,mailbox_id INTE
  function createMailSession(mailboxId,address,ttl=12*3600_000){const raw=token(),sessionDigest=digest(raw);db.prepare('INSERT INTO mail_sessions(digest,mailbox_id,address,expires_at) VALUES(?,?,?,?)').run(sessionDigest,mailboxId,address,clock()+ttl);db.prepare('DELETE FROM mail_sessions WHERE expires_at<?').run(clock());return {raw,ttl,csrfToken:createHmac('sha256',key).update('mailcsrf:'+raw).digest('base64url'),expiresAt:new Date(clock()+ttl).toISOString()};}
  function mailSession(raw){if(!raw)return null;const row=one('SELECT * FROM mail_sessions WHERE digest=?',digest(raw));if(!row)return null;if(row.expires_at<=clock()){run('DELETE FROM mail_sessions WHERE digest=?',row.digest);return null;}return {mailboxId:row.mailbox_id,address:row.address};}
  function dropMailSession(raw){if(!raw)return;db.prepare('DELETE FROM mail_sessions WHERE digest=?').run(digest(raw));}
- return {db,one,run,transaction,now:clock,newSession,audit,owner,session,issueClaim,consume,createOwner,signIn,throttle,setSecret,getSecret,createMailSession,mailSession,dropMailSession,close(){db.close();key.fill(0);}};
+ return {db,one,run,transaction,now:clock,newSession,audit,verifyAudit,owner,session,issueClaim,consume,createOwner,signIn,throttle,setSecret,getSecret,listSessions,revokeSession,setAlert,resolveAlert,listAlerts,recordSample,listSamples,recordBenchmark,listBenchmarks,createMailSession,mailSession,dropMailSession,close(){db.close();key.fill(0);}};
 }

@@ -1,0 +1,221 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync,existsSync,readdirSync,statSync,chmodSync,statfsSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+import {execSync} from 'node:child_process';
+import http from 'node:http';
+import net from 'node:net';
+import {randomBytes} from 'node:crypto';
+import {createControl} from '../../server/control.mjs';
+import {createWorkload,signature} from '../../server/workload.mjs';
+import {openStore} from '../../server/store.mjs';
+import {createBackup,verifyBackup,restoreBackup,pruneBackups} from '../../server/backup.mjs';
+import {fairOrder} from '../../server/fairness.mjs';
+
+const work=resolve('.vps-manager');mkdirSync(work,{recursive:true});
+
+function clientFor(control,cookieName='__Host-vps_session'){
+ let cookie='',csrf='';
+ const url='http://127.0.0.1:'+control.server.address().port;
+ async function request(path,method='GET',body,extra={}){
+  const response=await new Promise((resolve,reject)=>{
+   const req=http.request(url+path,{method,headers:{host:'95.211.164.33','x-forwarded-proto':'https',origin:'https://95.211.164.33','content-type':'application/json',...(cookie?{cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{}),...extra}},res=>{
+    let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,headers:{get:name=>{const value=res.headers[name.toLowerCase()];return Array.isArray(value)?value[0]:value;}},text}));
+   });req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));
+  });
+  let data;try{data=JSON.parse(response.text);}catch{data=response.text;}
+  const fresh=response.headers.get('set-cookie');
+  if(fresh&&fresh.startsWith(cookieName+'='))cookie=fresh.split(';')[0];
+  if(data&&data.csrfToken)csrf=data.csrfToken;
+  return {status:response.status,data,headers:response.headers,cookieJar:cookie};
+ }
+ return {request,cookies:()=>cookie};
+}
+
+async function testWorkload(workRoot,extraHost={}){
+ const agent=createWorkload('r4-test-key-0123456789abcdef',{workRoot,...extraHost});
+ const server=agent.listen(0,'127.0.0.1');
+ await new Promise(resolve=>server.once('listening',resolve));
+ const call=async(operation,payload)=>{
+  const timestamp=String(Date.now()),nonce=randomBytes(16).toString('hex');
+  const mac=signature('r4-test-key-0123456789abcdef','POST','/v1/'+operation,timestamp,nonce);
+  const body=Buffer.from(Buffer.from(JSON.stringify(payload)).toString('base64'));
+  return await new Promise((resolve,reject)=>{
+   const request=http.request({host:'127.0.0.1',port:server.address().port,path:'/v1/'+operation,method:'POST',headers:{'x-agent-time':timestamp,'x-agent-nonce':nonce,'x-agent-mac':mac,'content-type':'application/json','content-length':body.length}},response=>{
+    let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>{try{const parsed=JSON.parse(text);if(response.statusCode!==200)reject(new Error(parsed.message||'workload failed'));else resolve(parsed);}catch(error){reject(error);}});
+   });request.on('error',reject);request.end(body);
+  });
+ };
+ return {call,close(){server.close();}};
+}
+
+test('Run 4: backup volumes, retention, off-host, alerts, history, sessions, audit chain, fairness, benchmark and log rotation',async()=>{
+ const directory=mkdtempSync(join(work,'r4-')),workRoot=join(directory,'work'),dataDir=join(directory,'data'),backupDir=join(directory,'backups');
+ const storageRoot=join(directory,'storage'),vmailRoot=join(directory,'vmail'),mailConfigRoot=join(directory,'mailconf'),dkimRoot=join(directory,'dkim');
+ const offhostDir=join(directory,'offhost');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ process.env.FAKE_SCP_ROOT=offhostDir;
+ mkdirSync(join(storageRoot,'objects'),{recursive:true});writeFileSync(join(storageRoot,'objects','report.csv'),'a,b\n1,2\n');
+ mkdirSync(join(vmailRoot,'example-ltd.net','anna','cur'),{recursive:true});writeFileSync(join(vmailRoot,'example-ltd.net','anna','cur','msg1'),'Subject: kept message');
+ // Fake dumpers: real bytes out, exercising the same spawn path as mysqldump/pg_dump.
+ const fakeMysqldump=join(directory,'fake-mysqldump');
+ writeFileSync(fakeMysqldump,'#!/bin/sh\nwhile [[ "$1" == --* || "$1" == --user=* || "$1" == --password=* ]]; do shift; done\necho "-- MySQL dump for $1"\necho "INSERT INTO t VALUES (1);"\n',{mode:0o755});
+ const fakeScp=join(directory,'fake-scp');
+ const fakeMysql=join(directory,'fake-mysql');
+ writeFileSync(fakeMysql,'#!/bin/sh\necho information_schema\necho mysql\necho orders\nexit 0\n',{mode:0o755});
+ writeFileSync(fakeScp,[
+  '#!/bin/sh',
+  '# scp replacement: source = last existing file argument, dest = last arg containing a colon',
+  'src="";dest=""',
+  'for a in "$@"; do',
+  '  case "$a" in -*) ;; *) case "$a" in *:*) dest="$a";; *) [ -f "$a" ] && src="$a";; esac;; esac',
+  'done',
+  'target="$FAKE_SCP_ROOT/${dest#*:}"',
+  'mkdir -p "$target"',
+  'echo "$@" >> "$FAKE_SCP_ROOT/.scp-log"',
+  'echo "SRC=$src DEST=$dest TARGET=$target FAKE_ROOT=$FAKE_SCP_ROOT" >> "$FAKE_SCP_ROOT/.scp-log"',
+  'cp "$src" "$target/$(basename "$src")"',
+  'exit 0',
+ ].join('\n'),{mode:0o755});
+ const store=openStore(join(dataDir));
+ const workload=await testWorkload(workRoot,{storageRoot,vmailRoot,dkimRoot,mailConfigRoot,binaries:{mysqldump:fakeMysqldump,scp:fakeScp,mysql:fakeMysql},logrotatePath:join(directory,'logrotate-vps-manager'),journaldConfPath:join(directory,'journald-vps-manager.conf')});
+ let alertWebhooks=[];
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workDirectory:workRoot,backupDirectory:backupDir,workload:{call:workload.call},notifier:payload=>{alertWebhooks.push(payload);return Promise.resolve();}},{store,agent:async()=>({cpuPercent:12,memoryPercent:40,disk:{percent:91},load:0.4,services:[{name:'vps-manager.service',state:'active'},{name:'vps-agent.service',state:'failed'}]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:control.store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Ops owner',email:'ops-owner@example.org',password:'Ops-owner-secret-12345!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const database=await browser.request('/api/databases','POST',{engine:'mysql',name:'orders'});
+  assert.equal(database.status,201,JSON.stringify(database.data));
+  // Mailbox for the mail-volume comparison.
+  const enabled=await browser.request('/api/mail/domains','POST',{domain:'example-ltd.net',mxReviewed:true});
+  const mailbox=await browser.request('/api/mail/domains/'+enabled.data.id+'/mailboxes','POST',{local:'anna',quotaMB:64,password:'anna-mailbox-secret-1'});
+  assert.equal(mailbox.status,201);
+  // Extended backup: storage tar + mail tar + mysql dump inside the sealed package.
+  const created=await browser.request('/api/backup','POST',{passphrase:'restore-check-passphrase-1'});
+  assert.equal(created.status,201,JSON.stringify(created.data));
+  assert.ok(created.data.workloadEntries.includes('workloads/storage.tgz'),'storage volume included');
+  assert.ok(created.data.workloadEntries.includes('workloads/mail-example-ltd.net.tgz'),'mail volume included');
+  assert.ok(created.data.workloadEntries.some(name=>name.startsWith('workloads/db-mysql-')),'database dump included');
+  assert.ok(created.data.workloadEntries.length>=3,'workload entries recorded');
+  // Verify: correct passphrase passes, wrong passphrase and corruption fail closed.
+  const verified=await browser.request('/api/backup/verify','POST',{file:created.data.output.split('/').pop(),passphrase:'restore-check-passphrase-1'});
+  assert.equal(verified.status,200);
+  assert.ok(verified.data.entries.includes('workloads/mail-example-ltd.net.tgz'));
+  assert.equal((await browser.request('/api/backup/verify','POST',{file:created.data.output.split('/').pop(),passphrase:'wrong-passphrase-1'})).status,401,'wrong passphrase refused');
+  const corrupted=await browser.request('/api/backup/verify','POST',{file:created.data.output.split('/').pop(),passphrase:'restore-check-passphrase-1'});
+  // Corrupt one byte and confirm refusal.
+  const packagePath=created.data.output;
+  const bytes=Buffer.from(readFileSync(packagePath));bytes[bytes.length-40]^=0xff;writeFileSync(packagePath,bytes);
+  const corruptCheck=await browser.request('/api/backup/verify','POST',{file:created.data.output.split('/').pop(),passphrase:'restore-check-passphrase-1'});
+  assert.ok([400,401].includes(corruptCheck.status),'a corrupted archive fails closed (GCM cannot distinguish wrong key from corruption): '+corruptCheck.status);
+  // Recreate an intact backup, then restore into a clean directory and compare.
+  const second=await browser.request('/api/backup','POST',{passphrase:'restore-check-passphrase-1'});
+  assert.equal(second.status,201);
+  const restored=restoreBackup({packagePath:second.data.output,passphrase:'restore-check-passphrase-1',targetDirectory:join(directory,'restored')});
+  assert.equal(restored.workloadEntries.length,second.data.workloadEntries.length,'all workload entries restored');
+  const restoredMailTar=join(restored.target,'workloads','mail-example-ltd.net.tgz');
+  const mailListing=execSync('tar -tzf '+restoredMailTar).toString().split('\n').filter(Boolean);
+  assert.ok(mailListing.some(name=>name.includes('anna/cur/msg1')),'the mailbox message is in the restored mail volume');
+  const restoredDb=Object.fromEntries(restored.workloadEntries.filter(entry=>entry.name.startsWith('workloads/db-')).map(entry=>[entry.name,entry]));
+  assert.ok(Object.keys(restoredDb).length>=1,'database dumps restored');
+  const storageTar=join(restored.target,'workloads','storage.tgz');
+  const storageListing=execSync('tar -tzf '+storageTar).toString().split('\n').filter(Boolean);
+  assert.ok(storageListing.some(name=>name.includes('report.csv')),'stored files are inside the restored package');
+  const restoredStore=openStore(join(restored.target));
+  assert.equal(restoredStore.one('SELECT COUNT(*) AS count FROM mailboxes').count,store.one('SELECT COUNT(*) AS count FROM mailboxes').count,'mailbox rows survive the restore');
+  restoredStore.close();
+  assert.ok(!existsSync(join(directory,'restored-partial')),'failed restores leave no debris (next check)');
+  // Partial-failure refusal: wrong passphrase into a fresh dir leaves nothing behind and healthy state intact.
+  let partialFailed=false;
+  try{restoreBackup({packagePath:second.data.output,passphrase:'deliberately-wrong-key',targetDirectory:join(directory,'restored-partial')});}
+  catch{partialFailed=true;}
+  assert.equal(partialFailed,true,'wrong-key restore fails');
+  assert.ok(!existsSync(join(directory,'restored-partial')),'the failed restore created nothing');
+  assert.ok(existsSync(join(restored.target,'control.sqlite')),'the healthy restored state is untouched');
+  // Disk guard.
+  const huge=statfsSync(directory).bsize*statfsSync(directory).bavail+1;
+  assert.throws(()=>createBackup({dataDirectory:dataDir,output:join(backupDir,'never.vpsm'),passphrase:'restore-check-passphrase-1',minFreeBytes:huge}),/disk space/,'backup refuses when free space is insufficient');
+  // Retention: four packages, keep 2.
+  for(let index=0;index<4;index++){
+   writeFileSync(join(backupDir,'filler'+index+'.vpsm'),'x');
+   const now=Date.now()-(4-index)*1000;execSync('touch -d @'+Math.floor(now/1000)+' '+join(backupDir,'filler'+index+'.vpsm'));
+  }
+  const newestTwo=readdirSync(backupDir).filter(name=>name.endsWith('.vpsm')).map(name=>({name,at:statSync(join(backupDir,name)).mtimeMs})).sort((a,b)=>b.at-a.at).slice(0,2).map(item=>item.name).sort();
+  const pruned=pruneBackups({directory:backupDir,keep:2});
+  assert.equal(pruned.removed.length,4,'retention removed everything beyond the newest two');
+  assert.deepEqual(pruned.kept.sort(),newestTwo,'exactly the two newest packages are kept, measured independently');
+  // Off-host: fake scp writes the package; bytes must match exactly.
+  const offhost=await browser.request('/api/backup/offhost','PUT',{host:'backup.example.org',user:'offsite',path:'/backups/vpsm',keyB64:Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\ntest-key-body\n-----END OPENSSH PRIVATE KEY-----\n').toString('base64'),port:2222});
+  assert.equal(offhost.status,200,JSON.stringify(offhost.data));
+  const push=await browser.request('/api/backup/offhost/test','POST',{});
+  assert.equal(push.status,200,JSON.stringify(push.data));
+  const pushedFile=join(offhostDir,'backups','vpsm',push.data.file);
+  assert.ok(existsSync(pushedFile),'the package arrived off-host');
+  assert.deepEqual(readFileSync(pushedFile),readFileSync(second.data.output),'off-host bytes match the local package byte for byte');
+  // Alerts: disk 91% and a failed service, with evidence and without secrets.
+  const alerts=await browser.request('/api/server/alerts');
+  assert.equal(alerts.status,200);
+  const rules=alerts.data.alerts.map(alert=>alert.rule);
+  assert.ok(rules.includes('disk'),'disk alert recorded');
+  assert.ok(rules.includes('services'),'failed-service alert recorded');
+  assert.ok(alerts.data.alerts.some(alert=>alert.message.includes('91%')),'disk alert carries the measured value');
+  assert.ok(!JSON.stringify(alerts.data).includes('Ops-owner-secret')&&!JSON.stringify(alerts.data).includes('anna-mailbox-secret-1'),'alerts contain no secrets');
+  assert.ok(alertWebhooks.length>=1,'the notifier channel received the alert batch');
+  assert.ok(alertWebhooks[0].alerts.every(alert=>alert.rule&&alert.severity&&alert.message),'webhook payload carries rule, severity and message only');
+  // History: the alert evaluation recorded samples.
+  const history=await browser.request('/api/server/history');
+  assert.ok(history.data.samples.length>=1,'monitoring samples are recorded');
+  assert.ok(typeof history.data.samples[history.data.samples.length-1].disk_percent==='number','samples hold disk evidence');
+  // Benchmark: real measured numbers.
+  const benchmark=await browser.request('/api/server/benchmark','POST',{concurrency:4});
+  assert.equal(benchmark.status,200,JSON.stringify(benchmark.data));
+  assert.ok(benchmark.data.hashingMBps>0,'hashing throughput measured');
+  assert.equal(benchmark.data.rounds.length,3,'concurrency rounds measured');
+  // Sessions: create a second owner session, list, revoke the first.
+  const secondSession=clientFor(control);
+  await secondSession.request('/api/auth/login','POST',{email:'ops-owner@example.org',password:'Ops-owner-secret-12345!'});
+  const sessions=await browser.request('/api/auth/sessions');
+  assert.equal(sessions.status,200);
+  const ownerSessions=sessions.data.sessions.filter(row=>row.kind==='owner');
+  assert.ok(ownerSessions.length>=2,'both owner sessions are listed');
+  const other=ownerSessions.find(row=>row.digest&&!row.isCurrent);
+  const firstDigest=other.digest;
+  const revoke=await browser.request('/api/auth/sessions/'+firstDigest.slice(0,8),'DELETE',{});
+  assert.equal(revoke.status,200);
+  const afterRevoke=await browser.request('/api/auth/sessions');
+  assert.equal(afterRevoke.data.sessions.filter(row=>row.kind==='owner').length,ownerSessions.length-1,'the revoked session disappeared from the list');
+  assert.equal((await browser.request('/api/auth/sessions/'+firstDigest.slice(0,8),'DELETE',{})).status,404,'revoking an already-revoked session fails cleanly');
+  // Audit: chain verifies; tampering breaks it.
+  const audit=await browser.request('/api/audit');
+  assert.equal(audit.data.verification.ok,true,'the audit chain verifies');
+  assert.ok(audit.data.entries.length>=10,'the audit trail has real history');
+  store.db.prepare('UPDATE audit SET event=? WHERE id=(SELECT MIN(id) FROM audit)').run('forged.event');
+  const tampered=await browser.request('/api/audit');
+  assert.equal(tampered.data.verification.ok,false,'tampering with the audit trail is detected');
+  // Fairness: three jobs for app-a and one for app-b interleave.
+  const jobs=[
+   {jobId:'j1',payload:{slug:'app-a'}},{jobId:'j2',payload:{slug:'app-a'}},{jobId:'j3',payload:{slug:'app-a'}},
+   {jobId:'j4',payload:{slug:'app-b'}},
+  ];
+  const ordered=fairOrder(jobs).map(job=>job.jobId);
+  assert.deepEqual(ordered,['j1','j4','j2','j3'],'round-robin order puts app-b second, not last');
+  // Log rotation: real config files written to the injected paths.
+  const logs=await browser.request('/api/server/logs/configure','POST',{journalMaxUse:'150M'});
+  assert.equal(logs.status,200);
+  const logrotate=readFileSync(join(directory,'logrotate-vps-manager'),'utf8');
+  assert.ok(logrotate.includes('rotate 8')&&logrotate.includes('compress'),'logrotate policy written');
+  const journald=readFileSync(join(directory,'journald-vps-manager.conf'),'utf8');
+  assert.ok(journald.includes('SystemMaxUse=150M'),'journald budget written');
+  // Revisions listing for rollback journeys.
+  const revisions=await browser.request('/api/applications/'+encodeURIComponent('app-a')+'/revisions');
+  assert.equal(revisions.status,404,'unknown applications fail cleanly');
+ }finally{
+  workload.close();
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
