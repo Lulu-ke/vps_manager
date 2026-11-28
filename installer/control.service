@@ -1,0 +1,32 @@
+[Unit]
+Description=VPS manager control API
+After=network.target vps-manager-agent.service
+Requires=vps-manager-agent.service
+[Service]
+Type=simple
+User=vpsmanager
+Group=www-data
+SupplementaryGroups=vpsmanager
+Environment=VPS_MANAGER_CONFIG=/etc/vps-manager/config.json
+ExecStart=/opt/vps-manager/node/bin/node /opt/vps-manager/current/server/control.mjs
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=vps-manager
+RuntimeDirectoryMode=0750
+StateDirectory=vps-manager
+StateDirectoryMode=0700
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/vps-manager /run/vps-manager
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=192M
+TasksMax=32
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,25 @@
+"""Package the prebuilt server UI and first control/agent slice. No credentials or source ZIPs."""
+from pathlib import Path
+import hashlib,json,tarfile,shutil,sys
+root=Path(__file__).resolve().parent.parent
+version='0.1.0-alpha.1'
+staging=root/'release'/version
+if staging.exists():shutil.rmtree(staging)
+staging.mkdir(parents=True)
+for name in ['server','installer','build']:
+ for source in (root/name).rglob('*'):
+  if not source.is_file() or source.suffix in ['.zip','.gz'] or source.name.startswith('.env'):continue
+  if name=='build' and source.name.endswith('prototype.html'):continue
+  target=staging/source.relative_to(root);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
+  if source.suffix=='.sh':target.chmod(0o755)
+# The server mode marker must occur in a compiled client chunk, never just in metadata.
+assert any('Passwords are hashed on your VPS.' in p.read_text() for p in (staging/'build').rglob('*.js')), 'Run npm run build:server first.'
+files={p.relative_to(staging).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(staging.rglob('*')) if p.is_file()}
+(staging/'release.json').write_text(json.dumps({'version':version,'mode':'server','files':files},indent=2)+'\n')
+archive=root/'release'/f'vps-manager-{version}.tar.gz'
+with tarfile.open(archive,'w:gz')as tar:
+ for path in sorted(staging.rglob('*')):
+  if path.is_file():tar.add(path,arcname=path.relative_to(staging).as_posix(),recursive=False)
+sha=hashlib.sha256(archive.read_bytes()).hexdigest()
+(archive.parent/'SHA256SUMS').write_text(sha+'  '+archive.name+'\n')
+print(json.dumps({'archive':str(archive),'sha256':sha,'version':version,'files':len(files)}))

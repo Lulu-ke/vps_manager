@@ -1,0 +1,17 @@
+<script lang="ts">
+ import {onMount} from 'svelte';
+ import {afterNavigate,beforeNavigate} from '$app/navigation';
+ import AppShell from '$lib/components/AppShell.svelte';
+ import {createDemoRuntime} from '$lib/runtime/demo-adapter';
+ import '$lib/styles.css';
+ import ServerGate from '$lib/server/ServerGate.svelte';
+ import {isServer,type Session} from '$lib/server/client';
+ let {children}=$props();
+ let authenticated=$state(!isServer);
+ function liveReady(session:Session){authenticated=true;queueMicrotask(()=>{runtime=createDemoRuntime({serverContext:session});const banner=document.createElement('div');banner.className='info-strip neutral';banner.textContent='Server onboarding is connected. Applications, databases, files, mail and other workspace tools are previews; their server operations are not connected yet.';document.querySelector('.shell')?.insertBefore(banner,document.querySelector('#main'));document.querySelectorAll('.demo-badge').forEach(node=>node.textContent='Tools preview');const profile=document.querySelector('#profile-display-name');if(profile)profile.textContent=session.owner?.name||'Administrator';});}
+ let runtime:ReturnType<typeof createDemoRuntime>|undefined;
+ onMount(()=>{let stopped=false;const expired=()=>{if(isServer&&authenticated){runtime?.dispose();runtime=undefined;authenticated=false;}};window.addEventListener('server-session-expired',expired);queueMicrotask(()=>{if(!stopped&&!isServer)runtime=createDemoRuntime();});return()=>{stopped=true;window.removeEventListener('server-session-expired',expired);runtime?.dispose();};});
+ afterNavigate(()=>{queueMicrotask(()=>runtime?.routeChanged());});
+ beforeNavigate(navigation=>{const session=runtime?.controller.fileEditor.session;if(session?.dirty){if(!window.confirm('Discard unsaved file changes? Save or download the file first to keep your edits.'))navigation.cancel();else session.dirty=false;}});
+</script>
+<AppShell>{#if authenticated}{@render children()}{:else}<ServerGate ready={liveReady}/>{/if}</AppShell>

@@ -1,0 +1,5 @@
+[Unit]
+Description=Renew VPS manager short-lived IP certificate
+[Service]
+Type=oneshot
+ExecStart=/opt/vps-manager/certbot/bin/certbot renew --quiet --deploy-hook /opt/vps-manager/current/installer/reload-tls.sh

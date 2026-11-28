@@ -1,0 +1,5 @@
+<script lang="ts">
+ let {ip,mode=$bindable('ip'),domain=$bindable('')}:{ip:string;mode?:'ip'|'domain';domain?:string}=$props();
+</script>
+<div class="dashboard-address-choices"><label class="dashboard-address-choice"><input type="radio" name="addressMode" value="ip" bind:group={mode}><span><strong>Use the server IP</strong><small>https://{ip}</small></span><span class="address-default">Default</span></label><label class="dashboard-address-choice"><input type="radio" name="addressMode" value="domain" bind:group={mode}><span><strong>Use a custom domain</strong><small>An address such as panel.example.com.</small></span></label></div>
+{#if mode==='domain'}<div class="setup-custom-domain"><div class="field"><label for="live-dashboard-domain">Dashboard domain</label><input id="live-dashboard-domain" name="domain" bind:value={domain} placeholder="panel.example.com" autocomplete="off" spellcheck="false" required><small>Add an A record for this address pointing to <code>{ip}</code>.</small></div><p class="mini-note">Your IP access stays available. This first release saves the domain request; activation waits for DNS and certificate provisioning.</p></div>{/if}

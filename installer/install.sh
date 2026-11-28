@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# Initial supported profile: dedicated Debian 12/13 or Ubuntu 22.04/24.04 host, systemd, public IPv4.
+set -euo pipefail
+umask 077
+server_ip='' check_only=0 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+while (($#)); do
+ case "$1" in
+  --ip) server_ip="${2:?Missing IP}"; shift 2;;
+  --source) source_dir="${2:?Missing release directory}"; shift 2;;
+  --check) check_only=1; shift;;
+  *) echo 'Usage: install.sh --ip PUBLIC_IPV4 [--source RELEASE_DIRECTORY] [--check]' >&2; exit 1;;
+ esac
+done
+[[ $EUID -eq 0 ]] || { echo 'Run the installer as root.' >&2; exit 1; }
+[[ -f /etc/os-release && -d /run/systemd/system ]] || { echo 'A supported systemd Linux host is required.' >&2; exit 1; }
+. /etc/os-release
+case "$ID:$VERSION_ID" in debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) ;; *) echo 'Supported: Debian 12/13, Ubuntu 22.04/24.04.' >&2; exit 1;; esac
+command -v python3 >/dev/null || { echo 'Install python3 before running this installer.' >&2; exit 1; }
+python3 - "$server_ip" <<'PY'
+import ipaddress,sys
+try:
+ ip=ipaddress.ip_address(sys.argv[1]);assert ip.version==4 and ip.is_global
+except (ValueError,AssertionError):raise SystemExit('Provide the public IPv4 address with --ip.')
+PY
+[[ -f "$source_dir/release.json" && -f "$source_dir/build/index.html" ]] || { echo 'Use the prebuilt server release, not an unbuilt source checkout.' >&2; exit 1; }
+release_id="$(python3 - "$source_dir" <<'PY'
+import pathlib,hashlib,json,sys,re
+root=pathlib.Path(sys.argv[1]).resolve();manifest=json.loads((root/'release.json').read_text())
+assert manifest['mode']=='server' and re.fullmatch(r'[0-9A-Za-z._-]{1,64}',manifest['version'])
+for name,expected in manifest['files'].items():
+ path=root/name
+ assert not path.is_symlink() and path.resolve().is_relative_to(root)
+ assert hashlib.sha256(path.read_bytes()).hexdigest()==expected, 'Release integrity failed: '+name
+print(manifest['version'])
+PY
+)"
+case "$(uname -m)" in x86_64) node_arch=x64;; aarch64|arm64) node_arch=arm64;; *) echo 'Supported architectures: x86_64 and arm64.' >&2; exit 1;; esac
+memory_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
+((memory_kb >= 900000)) || { echo 'This initial profile needs at least 1 GB RAM.' >&2; exit 1; }
+free_kb="$(df -Pk /opt | awk 'END{print $4}')"
+((free_kb >= 1048576)) || { echo 'Keep at least 1 GB free on the installation filesystem.' >&2; exit 1; }
+if [[ ! -f /etc/vps-manager/installed ]]; then
+ if command -v ss >/dev/null && ss -H -ltn | awk '{print $4}' | grep -Eq ':(80|443)$'; then echo 'Ports 80/443 are in use. Existing services were preserved; use a dedicated host or prepare an explicit proxy integration.' >&2; exit 1; fi
+ if dpkg-query -W -f='${Status}' nginx 2>/dev/null | grep -q 'install ok installed'; then echo 'An existing nginx installation needs an explicit proxy integration. No configuration was changed.' >&2; exit 1; fi
+fi
+printf 'Preflight passed: %s %s, %s, %s MiB RAM, %s MiB free.\n' "$ID" "$VERSION_ID" "$node_arch" "$((memory_kb/1024))" "$((free_kb/1024))"
+((check_only==0)) || exit 0
+export DEBIAN_FRONTEND=noninteractive
+apt-get update -qq
+apt-get install -y -qq ca-certificates curl xz-utils nginx python3-venv
+install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases /etc/vps-manager /var/lib/vps-manager-acme
+if [[ ! -x /opt/vps-manager/node/bin/node ]]; then
+ node_version=24.22.3
+ node_archive="node-v${node_version}-linux-${node_arch}.tar.xz"
+ download_dir="$(mktemp -d)"
+ trap 'rm -rf -- "$download_dir"' EXIT
+ curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/v${node_version}/${node_archive}" -o "$download_dir/$node_archive"
+ curl --proto '=https' --tlsv1.2 -fsSL "https://nodejs.org/dist/v${node_version}/SHASUMS256.txt" -o "$download_dir/SHASUMS256.txt"
+ (cd "$download_dir" && grep -E "  ${node_archive}$" SHASUMS256.txt | sha256sum -c -)
+ tar -xJf "$download_dir/$node_archive" -C /opt/vps-manager
+ ln -sfn "/opt/vps-manager/node-v${node_version}-linux-${node_arch}" /opt/vps-manager/node
+fi
+/opt/vps-manager/node/bin/node -e "if(Number(process.versions.node.split('.')[0])!==24 || typeof require('node:crypto').argon2!=='function')process.exit(1)"
+getent group vpsmanager >/dev/null || groupadd --system vpsmanager
+id vpsmanager >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /var/lib/vps-manager --shell /usr/sbin/nologin vpsmanager
+id vpsagent >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin vpsagent
+install -d -m 0700 -o vpsmanager -g vpsmanager /var/lib/vps-manager
+if [[ ! -f /etc/vps-manager/agent.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/agent.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o640})"; fi
+chown root:vpsmanager /etc/vps-manager/agent.key
+chmod 0640 /etc/vps-manager/agent.key
+python3 - "$server_ip" <<'PY'
+import json,sys,pathlib,os
+p=pathlib.Path('/etc/vps-manager/config.json')
+if p.exists():
+ old=json.loads(p.read_text());assert old['serverIP']==sys.argv[1], 'Changing the installed IP needs a separate migration.'
+else:
+ p.write_text(json.dumps({'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key'},indent=2)+'\n');os.chmod(p,0o640)
+PY
+chown root:vpsmanager /etc/vps-manager/config.json
+release_path="/opt/vps-manager/releases/$release_id"
+if [[ ! -d "$release_path" ]]; then install -d -m 0755 "$release_path"; cp -a "$source_dir/." "$release_path/"; chmod -R a+rX "$release_path"; fi
+ln -sfn "$release_path" /opt/vps-manager/current.new
+mv -Tf /opt/vps-manager/current.new /opt/vps-manager/current
+install -m 0644 "$source_dir/installer/control.service" /etc/systemd/system/vps-manager.service
+install -m 0644 "$source_dir/installer/agent.service" /etc/systemd/system/vps-manager-agent.service
+install -m 0644 "$source_dir/installer/renew.service" /etc/systemd/system/vps-manager-renew.service
+install -m 0644 "$source_dir/installer/renew.timer" /etc/systemd/system/vps-manager-renew.timer
+chmod 0755 "$release_path/installer/reload-tls.sh"
+cat > /usr/local/bin/vps-manager <<'CLI'
+#!/usr/bin/env bash
+exec /opt/vps-manager/node/bin/node /opt/vps-manager/current/server/cli.mjs "$@"
+CLI
+chmod 0755 /usr/local/bin/vps-manager
+# Only the fresh nginx default installed above is removed; existing hosts are rejected in preflight.
+if [[ ! -f /etc/vps-manager/installed ]]; then rm -f /etc/nginx/sites-enabled/default; fi
+if [[ ! -f /etc/nginx/sites-available/vps-manager ]]; then
+cat > /etc/nginx/sites-available/vps-manager <<NGINX
+server {
+ listen 80 default_server;
+ server_name $server_ip;
+ if (\$host != $server_ip) { return 444; }
+ access_log off;
+ location ^~ /.well-known/acme-challenge/ { root /var/lib/vps-manager-acme; default_type text/plain; }
+ location / { return 301 https://$server_ip\$request_uri; }
+}
+NGINX
+fi
+ln -sfn /etc/nginx/sites-available/vps-manager /etc/nginx/sites-enabled/vps-manager
+nginx -t
+systemctl enable --now nginx
+systemctl reload nginx
+# Mark our managed configuration before certificate issuance so an interrupted first install is resumable.
+install -m 0600 /dev/null /etc/vps-manager/installed
+if [[ ! -x /opt/vps-manager/certbot/bin/certbot ]]; then
+ python3 -m venv /opt/vps-manager/certbot
+ /opt/vps-manager/certbot/bin/pip install --disable-pip-version-check 'certbot==5.4.0'
+fi
+/opt/vps-manager/certbot/bin/certbot certonly --non-interactive --agree-tos --register-unsafely-without-email --preferred-profile shortlived --webroot --webroot-path /var/lib/vps-manager-acme --ip-address "$server_ip" --cert-name vps-manager-ip --keep-until-expiring
+cat > /etc/nginx/sites-available/vps-manager <<NGINX
+server {
+ listen 80 default_server;
+ server_name $server_ip;
+ if (\$host != $server_ip) { return 444; }
+ access_log off;
+ location ^~ /.well-known/acme-challenge/ { root /var/lib/vps-manager-acme; default_type text/plain; }
+ location / { return 301 https://$server_ip\$request_uri; }
+}
+NGINX
+cat >> /etc/nginx/sites-available/vps-manager <<NGINX
+server {
+ listen 443 ssl default_server;
+ server_name $server_ip;
+ if (\$host != $server_ip) { return 444; }
+ ssl_certificate /etc/letsencrypt/live/vps-manager-ip/fullchain.pem;
+ ssl_certificate_key /etc/letsencrypt/live/vps-manager-ip/privkey.pem;
+ ssl_protocols TLSv1.2 TLSv1.3;
+ access_log off;
+ client_max_body_size 16k;
+ add_header Strict-Transport-Security "max-age=86400" always;
+ location / {
+  proxy_pass http://unix:/run/vps-manager/control.sock;
+  proxy_set_header Host $server_ip;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Real-IP \$remote_addr;
+  proxy_read_timeout 20s;
+ }
+}
+NGINX
+systemctl daemon-reload
+systemctl enable --now vps-manager-agent.service vps-manager.service vps-manager-renew.timer
+systemctl restart vps-manager-agent.service vps-manager.service
+nginx -t
+systemctl reload nginx
+# No claim is issued until the public URL passes normal CA and hostname validation.
+curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --retry-delay 2 "https://$server_ip/api/setup/status" >/dev/null
+vps-manager claim
+printf '\nInstalled %s. Application/database/mail execution is not connected in this first release.\n' "$release_id"
