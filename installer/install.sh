@@ -82,10 +82,14 @@ install -d -m 2750 -o vpsmanager -g www-data /var/lib/vps-manager-apps
 if [[ ! -f /etc/vps-manager/agent.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/agent.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o640})"; fi
 chown root:vpsmanager /etc/vps-manager/agent.key
 chmod 0640 /etc/vps-manager/agent.key
+if [[ ! -f /etc/vps-manager/workload.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/workload.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o600})"; fi
+chown root:root /etc/vps-manager/workload.key
+chmod 0600 /etc/vps-manager/workload.key
+install -d -m 0750 -o root -g root /var/lib/vps-manager-work
 python3 - "$server_ip" <<'PY'
 import json,sys,pathlib,os
 p=pathlib.Path('/etc/vps-manager/config.json')
-desired={'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key','appsDirectory':'/var/lib/vps-manager-apps'}
+desired={'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key','workloadSocket':'/run/vps-manager-workload/workload.sock','workloadKey':'/etc/vps-manager/workload.key','workDirectory':'/var/lib/vps-manager-work','appsDirectory':'/var/lib/vps-manager-apps'}
 if p.exists():
  old=json.loads(p.read_text());assert old['serverIP']==sys.argv[1], 'Changing the installed IP needs a separate migration.'
  if old.get('appsDirectory')!=desired['appsDirectory']:
@@ -107,6 +111,7 @@ ln -sfn "$release_path" /opt/vps-manager/current.new
 mv -Tf /opt/vps-manager/current.new /opt/vps-manager/current
 install -m 0644 "$source_dir/installer/control.service" /etc/systemd/system/vps-manager.service
 install -m 0644 "$source_dir/installer/agent.service" /etc/systemd/system/vps-manager-agent.service
+install -m 0644 "$source_dir/installer/workload.service" /etc/systemd/system/vps-manager-workload.service
 install -m 0644 "$source_dir/installer/renew.service" /etc/systemd/system/vps-manager-renew.service
 install -m 0644 "$source_dir/installer/renew.timer" /etc/systemd/system/vps-manager-renew.timer
 chmod 0755 "$release_path/installer/reload-tls.sh"
@@ -185,15 +190,15 @@ server {
 NGINX
 mv -f /etc/nginx/sites-available/vps-manager.new /etc/nginx/sites-available/vps-manager
 systemctl daemon-reload
-systemctl enable --now vps-manager-agent.service vps-manager.service vps-manager-renew.timer
-systemctl restart vps-manager-agent.service vps-manager.service
+systemctl enable --now vps-manager-agent.service vps-manager-workload.service vps-manager.service vps-manager-renew.timer
+systemctl restart vps-manager-agent.service vps-manager-workload.service vps-manager.service
 nginx -t
 systemctl reload nginx
 # No claim is issued until the public URL passes normal CA and hostname validation.
 if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --retry-delay 2 "https://$server_ip/api/setup/status" >/dev/null; then
  echo 'Control service health check failed. Service status and startup logs follow:' >&2
- systemctl --no-pager --full status vps-manager-agent.service vps-manager.service >&2 || true
- journalctl --no-pager -u vps-manager-agent.service -u vps-manager.service -n 40 >&2 || true
+ systemctl --no-pager --full status vps-manager-agent.service vps-manager-workload.service vps-manager.service >&2 || true
+ journalctl --no-pager -u vps-manager-agent.service -u vps-manager-workload.service -u vps-manager.service -n 40 >&2 || true
  exit 1
 fi
 vps-manager claim

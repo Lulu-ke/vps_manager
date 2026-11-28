@@ -1,0 +1,25 @@
+[Unit]
+Description=VPS manager workload agent (builds, files, databases, domains)
+After=network.target nginx.service
+[Service]
+Type=simple
+User=root
+Group=root
+Environment=VPS_MANAGER_CONFIG=/etc/vps-manager/config.json
+ExecStart=/opt/vps-manager/node/bin/node /opt/vps-manager/current/server/workload.mjs
+Restart=on-failure
+RestartSec=3
+RuntimeDirectory=vps-manager-workload
+RuntimeDirectoryMode=0750
+UMask=0022
+PrivateTmp=true
+NoNewPrivileges=true
+ProtectHome=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+ReadWritePaths=/var/lib/vps-manager-work /run/vps-manager-workload /etc/nginx /var/lib/nginx /etc/letsencrypt
+MemoryMax=768M
+TasksMax=256
+[Install]
+WantedBy=multi-user.target
