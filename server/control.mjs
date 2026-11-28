@@ -4,6 +4,8 @@ import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {parseCron} from './cron.mjs';
+import {sendMail} from './smtp.mjs';
+import {parseMessage} from './mailmime.mjs';
 import {isDirectExecution} from './entrypoint.mjs';
 import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.mjs';
@@ -564,6 +566,171 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(404,'not_implemented','This operation is not connected yet.');
     }
+    if(path.startsWith('/api/mail')||path.startsWith('/api/webmail')){
+     const mailCookieName='__Host-vps_mail_session';
+     const rawMailCookie=(req.headers.cookie||'').split(/;\s*/).find(entry=>entry.startsWith(mailCookieName+'='))?.split('=')[1];
+     const safeName=value=>String(value||'').toLowerCase().replace(/\.{2,}/g,'_').replace(/[^a-z0-9._-]/g,'_');
+     const mailDomainRecords=domain=>{
+      const selector=domain.dkim_selector||'default';
+      return [
+       {type:'MX',host:domain.domain,value:'10 mail.'+domain.domain,note:'Publish at your DNS provider after reviewing existing MX records.'},
+       {type:'TXT (SPF)',host:domain.domain,value:'v=spf1 mx -all',note:'Review all legitimate senders before publishing; add provider SPF includes if you also send from a mail service.'},
+       {type:'TXT (DKIM)',host:selector+'._domainkey.'+domain.domain,value:domain.dkim_record||'(generate a DKIM key first)',note:'Publish the selector record created here.'},
+       {type:'TXT (DMARC)',host:'_dmarc.'+domain.domain,value:'v=DMARC1; p=quarantine; rua=mailto:postmaster@'+domain.domain,note:'Start with p=none if you are still observing reports.'},
+      ];
+     };
+     if(path.startsWith('/api/webmail/')){
+      const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req,52*1024*1024);
+      const mailbox=rawMailCookie?store.mailSession(rawMailCookie):null;
+      if(req.method==='POST'&&path==='/api/webmail/login'){
+       if(!store.one('SELECT ready FROM settings WHERE id=1')?.ready)throw fault(503,'not_ready','Finish setup first.');
+       if(!store.throttle('webmail:'+digest(req.headers['x-real-ip']||req.socket.remoteAddress||'local'),10))throw fault(429,'rate_limited','Wait a few minutes before trying again.');
+       const address=String(values.address||'').trim().toLowerCase();
+       const match=/^([a-z0-9._-]+)@([a-z0-9._-]+)$/.exec(address);
+       if(!match)throw fault(400,'invalid_login','Enter your full mailbox address.');
+       const row=store.db.prepare('SELECT m.id,m.local,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.local=? AND d.domain=?').get(match[1],match[2]);
+       const auth=await workload.call('mail',{action:'auth',domain:row?row.domain:match[2],local:row?row.local:match[1],password:String(values.password||'')}).catch(()=>({ok:false}));
+       values.password='';
+       if(!row||!auth.ok)throw fault(401,'invalid_login','The mailbox address or password is incorrect.');
+       const session=store.createMailSession(row.id,address);
+       res.setHeader('Set-Cookie',`${mailCookieName}=${session.raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(session.ttl/1000)}`);
+       store.audit('webmail.signed_in');
+       return send(res,200,{address,csrfToken:session.csrfToken});
+      }
+      if(req.method==='POST'&&path==='/api/webmail/logout'){
+       store.dropMailSession(rawMailCookie);
+       res.setHeader('Set-Cookie',`${mailCookieName}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);
+       return send(res,200,{ok:true});
+      }
+      if(!mailbox)throw fault(401,'authentication_required','Sign in to webmail first.');
+      const identity=safeName(mailbox.address.split('@')[0]),domainName=safeName(mailbox.address.split('@')[1]);
+      if(req.method==='GET'&&path==='/api/webmail/folders'){
+       const result=await workload.call('mail',{action:'folders',domain:domainName,local:identity}).catch(error=>{throw fault(503,'mail_unavailable',error.message);});
+       return send(res,200,{address:mailbox.address,folders:result.folders.map(folder=>folder.name)});
+      }
+      if(req.method==='GET'&&path==='/api/webmail/messages'){
+       const result=await workload.call('mail',{action:'messages',domain:domainName,local:identity,folder:safeName(values.folder||'INBOX'),query:String(values.query||'').slice(0,200)}).catch(error=>{throw fault(503,'mail_unavailable',error.message);});
+       return send(res,200,{messages:result.messages});
+      }
+      if(req.method==='GET'&&path==='/api/webmail/message'){
+       const result=await workload.call('mail',{action:'message',domain:domainName,local:identity,folder:safeName(values.folder||'INBOX'),file:String(values.file||''),markRead:values.markRead!=='false'}).catch(error=>{throw fault(404,'unknown_message',error.message);});
+       const parsed=parseMessage(result.raw);
+       return send(res,200,{headers:{subject:parsed.headers.subject,from:parsed.headers.from,to:parsed.headers.to,date:parsed.headers.date,messageId:parsed.headers['message-id']},text:parsed.text,attachments:parsed.attachments.map(item=>({name:item.name,contentType:item.contentType,content:item.content}))});
+      }
+      if(req.method==='POST'&&path==='/api/webmail/send'){
+       const to=String(values.to||'').trim();
+       if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to))throw fault(400,'invalid_recipient','Enter a valid recipient address.');
+       if(!config.smtp?.host)throw fault(503,'smtp_unconfigured','Configure the SMTP relay in the installer before sending.');
+       const messageId=Date.now()+'.'+randomBytes(4).toString('hex');
+       const result=await sendMail({host:config.smtp.host,port:config.smtp.port||587,auth:config.smtp.auth,user:config.smtp.user+':'+config.smtp.password,from:mailbox.address,to,subject:String(values.subject||''),text:String(values.text||''),attachments:(values.attachments||[]).map(item=>({name:String(item.name||'file'),contentType:item.contentType,content:Buffer.from(String(item.contentB64||''),'base64')})),headers:values.inReplyTo?{'In-Reply-To':values.inReplyTo,'References':values.inReplyTo}:{},messageId}).catch(error=>{throw fault(502,'send_failed','The mail server refused the message: '+error.message);});
+       const composed=['From: '+mailbox.address,'To: '+to,'Subject: '+(values.subject||''),'Date: '+new Date().toUTCString(),'Message-ID: <'+messageId+'>','Content-Type: text/plain; charset=utf-8','',String(values.text||'')].join('\r\n')+'\r\n';
+       await workload.call('mail',{action:'save',domain:domainName,local:identity,folder:'Sent',content:Buffer.from(composed).toString('base64')}).catch(()=>{});
+       store.audit('webmail.sent');
+       return send(res,200,{ok:true,messageId});
+      }
+      if(req.method==='POST'&&path==='/api/webmail/draft'){
+       const composed=['From: '+mailbox.address,'To: '+(values.to||''),'Subject: '+(values.subject||''),'Date: '+new Date().toUTCString(),'Message-ID: <'+Date.now()+'.'+randomBytes(4).toString('hex')+'>','Content-Type: text/plain; charset=utf-8','',String(values.text||'')].join('\r\n')+'\r\n';
+       const saved=await workload.call('mail',{action:'save',domain:domainName,local:identity,folder:'Drafts',content:Buffer.from(composed).toString('base64')}).catch(error=>{throw fault(503,'mail_unavailable',error.message);});
+       return send(res,201,{ok:true,file:saved.file});
+      }
+      throw fault(404,'not_implemented','Unknown webmail operation.');
+     }
+     requireSession(req,'owner',true);
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req,52*1024*1024);
+     if(req.method==='GET'&&path==='/api/mail'){
+      const domains=store.db.prepare('SELECT id,domain,mx_reviewed AS mxReviewed,dkim_selector AS dkimSelector,dkim_record AS dkimRecord,created_at AS createdAt FROM mail_domains ORDER BY id DESC').all();
+      const mailboxes=store.db.prepare('SELECT m.id,m.domain_id AS domainId,m.local,m.quota_mb AS quotaMb,d.domain,m.created_at AS createdAt FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id ORDER BY m.id DESC').all();
+      const forwarders=store.db.prepare('SELECT f.id,f.domain_id AS domainId,f.source,f.destination,d.domain FROM mail_forwarders f JOIN mail_domains d ON d.id=f.domain_id ORDER BY f.id DESC').all();
+      const queue=await workload.call('mail',{action:'queue'}).catch(()=>({queue:[],empty:true}));
+      return send(res,200,{domains,mailboxes,forwarders,queue:queue.queue,dns:domains.map(domain=>({domainId:domain.id,records:mailDomainRecords(domain)}))});
+     }
+     if(req.method==='POST'&&path==='/api/mail/domains'){
+      const domain=String(values.domain||'').toLowerCase();
+      if(!/^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,}$/.test(domain))throw fault(400,'invalid_domain','Enter a valid domain.');
+      if(values.mxReviewed!==true)throw fault(400,'mx_review_required','Review the existing MX records at your DNS provider and confirm before enabling mail for this domain.');
+      const dkim=await workload.call('mail',{action:'dkim.generate',domain,selector:String(values.dkimSelector||'default')}).catch(error=>{throw fault(400,'dkim_failed',error.message);});
+      const info=store.run('INSERT INTO mail_domains(domain,mx_reviewed,dkim_selector,dkim_record,created_at) VALUES(?,?,?,?,?)',domain,1,dkim.selector,dkim.txtRecord,Date.now());
+      store.audit('mail.domain_enabled');
+      return send(res,201,{id:info.lastInsertRowid,domain,dkimRecord:dkim.txtRecord,records:mailDomainRecords({domain,dkim_selector:dkim.selector,dkim_record:dkim.txtRecord})});
+     }
+     if(req.method==='POST'&&/^\/api\/mail\/domains\/\d+\/mailboxes$/.test(path)){
+      const domainRow=store.db.prepare('SELECT * FROM mail_domains WHERE id=?').get(path.split('/')[4]);
+      if(!domainRow)throw fault(404,'unknown_domain','Unknown mail domain.');
+      const local=safeName(values.local);
+      if(!local)throw fault(400,'invalid_mailbox','Enter a mailbox name.');
+      const quotaMB=Math.min(Math.max(Number(values.quotaMB)||256,32),10240);
+      const password=String(values.password||'');
+      if(password.length<10)throw fault(400,'weak_password','Mailbox passwords must be at least 10 characters.');
+      await workload.call('mail',{action:'mailbox.create',domain:domainRow.domain,local}).catch(error=>{throw fault(400,'mailbox_failed',error.message);});
+      await workload.call('mail',{action:'password',domain:domainRow.domain,local,password}).catch(error=>{throw fault(400,'mailbox_failed',error.message);});
+      await workload.call('mail',{action:'quota',domain:domainRow.domain,local,quotaMB}).catch(error=>{throw fault(400,'mailbox_failed',error.message);});
+      const info=store.run('INSERT INTO mailboxes(domain_id,local,quota_mb,created_at) VALUES(?,?,?,?)',domainRow.id,local,quotaMB,Date.now());
+      store.setSecret('mailbox.password.'+info.lastInsertRowid,password);
+      store.audit('mail.mailbox_created');
+      return send(res,201,{id:info.lastInsertRowid,address:local+'@'+domainRow.domain,quotaMB});
+     }
+     if(req.method==='POST'&&/^\/api\/mail\/mailboxes\/\d+\/password$/.test(path)){
+      const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(path.split('/')[4]);
+      if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');
+      const password=String(values.password||'');
+      if(password.length<10)throw fault(400,'weak_password','Mailbox passwords must be at least 10 characters.');
+      await workload.call('mail',{action:'password',domain:mailbox.domain,local:mailbox.local,password}).catch(error=>{throw fault(400,'mailbox_failed',error.message);});
+      store.setSecret('mailbox.password.'+mailbox.id,password);
+      store.audit('mail.mailbox_password_reset');
+      return send(res,200,{ok:true});
+     }
+     if(req.method==='POST'&&/^\/api\/mail\/mailboxes\/\d+\/restore$/.test(path)){
+      const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(path.split('/')[4]);
+      if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');
+      await workload.call('mail',{action:'mailbox.create',domain:mailbox.domain,local:mailbox.local}).catch(error=>{throw fault(400,'mailbox_failed',error.message);});
+      const result=await workload.call('mail',{action:'restore',domain:mailbox.domain,local:mailbox.local,content:String(values.contentB64||'')}).catch(error=>{throw fault(400,'restore_failed',error.message);});
+      store.audit('mail.mailbox_restored');
+      return send(res,200,{ok:true,files:result.files});
+     }
+     if(req.method==='POST'&&path==='/api/mail/forwarders'){
+      const domainRow=store.db.prepare('SELECT * FROM mail_domains WHERE id=?').get(Number(values.domainId));
+      if(!domainRow)throw fault(404,'unknown_domain','Unknown mail domain.');
+      const source=safeName(values.source),destination=String(values.destination||'').trim().toLowerCase();
+      if(!source||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(destination))throw fault(400,'invalid_forwarder','Provide a local source and a full destination address.');
+      if(source+'@'+domainRow.domain===destination)throw fault(400,'forwarder_loop','A forwarder cannot point at itself.');
+      // Loop prevention: walk the forwarder graph from the new destination.
+      const edges=store.db.prepare('SELECT f.source,d.domain AS domain,f.destination FROM mail_forwarders f JOIN mail_domains d ON d.id=f.domain_id').all();
+      edges.push({source,domain:domainRow.domain,destination});
+      const route=address=>{const match=/^([a-z0-9._-]+)@([a-z0-9._-]+)$/.exec(address);const edge=edges.find(item=>item.source===match?.[1]&&item.domain===match?.[2]);return edge?edge.destination:null;};
+      let current=destination;
+      for(let hop=0;hop<8;hop++){current=route(current);if(!current)break;if(current===source+'@'+domainRow.domain)throw fault(400,'forwarder_loop','That forwarder would create a delivery loop.');}
+      const info=store.run('INSERT INTO mail_forwarders(domain_id,source,destination,created_at) VALUES(?,?,?,?)',domainRow.id,source,destination,Date.now());
+      store.audit('mail.forwarder_created');
+      return send(res,201,{id:info.lastInsertRowid});
+     }
+     const mailId=path.split('/')[3];
+     if(req.method==='DELETE'&&/^\/api\/mail\/mailboxes\/\d+$/.test(path)){
+      const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(mailId);
+      if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');
+      await workload.call('mail',{action:'mailbox.delete',domain:mailbox.domain,local:mailbox.local}).catch(()=>{});
+      store.run('DELETE FROM mailboxes WHERE id=?',mailbox.id);
+      store.setSecret('mailbox.password.'+mailbox.id,'');
+      store.audit('mail.mailbox_deleted');
+      return send(res,200,{ok:true});
+     }
+     if(req.method==='DELETE'&&/^\/api\/mail\/forwarders\/\d+$/.test(path)){
+      store.run('DELETE FROM mail_forwarders WHERE id=?',mailId);
+      return send(res,200,{ok:true});
+     }
+     if(req.method==='DELETE'&&/^\/api\/mail\/domains\/\d+$/.test(path)){
+      const domainRow=store.db.prepare('SELECT * FROM mail_domains WHERE id=?').get(mailId);
+      if(!domainRow)throw fault(404,'unknown_domain','Unknown mail domain.');
+      for(const mailbox of store.db.prepare('SELECT * FROM mailboxes WHERE domain_id=?').all(domainRow.id)){
+       await workload.call('mail',{action:'mailbox.delete',domain:domainRow.domain,local:mailbox.local}).catch(()=>{});
+      }
+      store.run('DELETE FROM mailboxes WHERE domain_id=?',domainRow.id);
+      store.run('DELETE FROM mail_forwarders WHERE domain_id=?',domainRow.id);
+      store.run('DELETE FROM mail_domains WHERE id=?',domainRow.id);
+      store.audit('mail.domain_disabled');
+      return send(res,200,{ok:true});
+     }
+     throw fault(404,'not_implemented','Unknown mail operation.');
+    }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
    if(!['GET','HEAD'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
@@ -575,6 +742,6 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
- return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{store.close();resolve();});})};
+ return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
 }
 if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

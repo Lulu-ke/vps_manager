@@ -596,6 +596,197 @@ const operations={
    const status=result.status===0?'ok':(result.error&&result.error.code==='ETIMEDOUT'?'timeout':'failed');
    return {ok:status==='ok',status,exitCode:result.status,stdout:(result.stdout||'').slice(0,10_000),stderr:(result.stderr||result.error?.message||'').slice(0,4000)};
   },
+  async 'mail'(values){
+   const vmailRoot=host?.vmailRoot||'/var/vmail';
+   const mailRoot=resolve(vmailRoot);
+   const dkimRoot=host?.dkimRoot||'/etc/vps-manager/dkim';
+   const safe=name=>String(name||'').toLowerCase().replace(/\.{2,}/g,'_').replace(/[^a-z0-9._-]/g,'_');
+   const action=values.action;
+   if(action==='mailbox.create'){
+    const domain=safe(values.domain),local=safe(values.local);
+    if(!domain||!local)throw new Error('Provide the mail domain and mailbox name.');
+    const maildir=join(mailRoot,domain,local);
+    if(!existsSync(maildir)){
+     mkdirSync(join(maildir,'cur'),{recursive:true,mode:0o700});
+     mkdirSync(join(maildir,'new'),{recursive:true,mode:0o700});
+     mkdirSync(join(maildir,'tmp'),{recursive:true,mode:0o700});
+    }
+    for(const folder of ['Drafts','Sent','Trash','Junk']){
+     if(!existsSync(join(maildir,'.'+folder))){
+      mkdirSync(join(maildir,'.'+folder,'cur'),{recursive:true,mode:0o700});
+      mkdirSync(join(maildir,'.'+folder,'new'),{recursive:true,mode:0o700});
+      mkdirSync(join(maildir,'.'+folder,'tmp'),{recursive:true,mode:0o700});
+     }
+    }
+    return {ok:true,maildir};
+   }
+   if(action==='mailbox.delete'){
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    if(maildir===mailRoot||!maildir.startsWith(mailRoot+sep))throw new Error('Invalid mailbox path.');
+    rmSync(maildir,{recursive:true,force:true});
+    return {ok:true};
+   }
+   if(action==='password'){
+    // doveadm pw when available, otherwise openssl passwd -6; both produce a hash file line.
+    const password=String(values.password||'');
+    if(password.length<10)throw new Error('Mailbox passwords must be at least 10 characters.');
+    const hashResult=binaries.doveadm&&existsSync(binaries.doveadm)
+     ?spawnSync(binaries.doveadm,['pw','-s','SHA512-CRYPT','-p',password],{encoding:'utf8',timeout:15_000})
+     :spawnSync('openssl',['passwd','-6','-stdin'],{input:password,encoding:'utf8',timeout:15_000});
+    if(hashResult.status!==0||!hashResult.stdout.trim())throw new Error('Password hashing failed on the server.');
+    const domain=safe(values.domain),local=safe(values.local);
+    const passwdPath=join(host?.mailConfigRoot||'/etc/dovecot','vmail.passwd');
+    mkdirSync(dirname(passwdPath),{recursive:true});
+    let lines=existsSync(passwdPath)?readFileSync(passwdPath,'utf8').split('\n').filter(line=>line&&!line.startsWith(local+'@'+domain+':')):[];
+    lines.push(local+'@'+domain+':'+hashResult.stdout.trim());
+    writeFileSync(passwdPath,lines.join('\n')+'\n',{mode:0o600});
+    try{chownSync(passwdPath,5000,5000);}catch{}
+    return {ok:true};
+   }
+   if(action==='quota'){
+    // maildirsize holds the quota; dovecot reads it directly.
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    if(!existsSync(maildir))throw new Error('The mailbox does not exist.');
+    const quotaBytes=Number(values.quotaMB||256)*1024*1024;
+    writeFileSync(join(maildir,'maildirsize'),quotaBytes+'S\n',{mode:0o600});
+    return {ok:true,quotaBytes};
+   }
+   if(action==='delivery'){
+    // Inbound LMTP-equivalent: write the message into the Maildir if the mailbox exists and the quota allows.
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    if(!existsSync(join(maildir,'cur')))throw new Error('The mailbox does not exist on this server.');
+    const content=Buffer.isBuffer(values.content)?values.content:Buffer.from(String(values.content||''),'base64');
+    if(!content.length)throw new Error('An empty message is not deliverable.');
+    let used=0,limit=null;
+    const quotaFile=join(maildir,'maildirsize');
+    if(existsSync(quotaFile))limit=Number(readFileSync(quotaFile,'utf8').split('\n')[0].replace(/\D/g,''))||null;
+    const measure=dir=>{for(const entry of readdirSync(dir,{withFileTypes:true}))if(entry.isFile())used+=statSync(join(dir,entry.name)).size;};
+    try{measure(join(maildir,'cur'));measure(join(maildir,'new'));}catch{}
+    if(limit&&used+content.length>limit)throw new Error('The mailbox is over quota; the message was not delivered.');
+    const name=Date.now()+'.'+randomBytes(6).toString('hex')+'.host';
+    writeFileSync(join(maildir,'new',name),content,{mode:0o600});
+    return {ok:true,file:name,size:content.length,used,limit};
+   }
+   if(action==='auth'){
+    const domain=safe(values.domain),local=safe(values.local);
+    const passwdPath=join(host?.mailConfigRoot||'/etc/dovecot','vmail.passwd');
+    if(!existsSync(passwdPath))return {ok:false};
+    const password=String(values.password||'');
+    const line=readFileSync(passwdPath,'utf8').split('\n').find(entry=>entry.startsWith(local+'@'+domain+':'));
+    if(!line)return {ok:false};
+    const hash=line.split(':')[1]||'';
+    const check=spawnSync('python3',['-c','import sys,crypt; sys.exit(0 if crypt.crypt(sys.argv[1],sys.argv[2])==sys.argv[2] else 1)',password,hash],{timeout:15_000});
+    return {ok:check.status===0};
+   }
+   if(action==='restore'){
+    // Restore a mailbox Maildir from a tar.gz; entries are validated like file extraction.
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    if(!existsSync(join(maildir,'cur')))throw new Error('Restore the mailbox first — it does not exist.');
+    const archive=values.content instanceof Buffer?values.content:Buffer.from(String(values.content||''),'base64');
+    const staging=join(mailRoot,'.restore-'+randomBytes(6).toString('hex'));
+    mkdirSync(staging,{recursive:true});
+    try{
+     writeFileSync(join(staging,'bundle.tgz'),archive,{mode:0o600});
+     const listing=spawnSync('tar',['-tzf',join(staging,'bundle.tgz')],{encoding:'utf8',timeout:60_000,maxBuffer:8*1024*1024});
+     if(listing.status!==0)throw new Error('The backup could not be read.');
+     const names=listing.stdout.split('\n').filter(Boolean);
+     if(names.length>5000)throw new Error('The backup has too many entries.');
+     for(const name of names)if(name.startsWith('/')||name.split('/').includes('..'))throw new Error('The backup contains unsafe paths and was not restored.');
+     const extract=spawnSync('tar',['-xzf',join(staging,'bundle.tgz'),'-C',maildir,'--no-same-owner'],{timeout:120_000});
+     if(extract.status!==0)throw new Error('Restore failed on the server.');
+     return {ok:true,files:names.length};
+    }finally{try{rmSync(staging,{recursive:true,force:true});}catch{}}
+   }
+   if(action==='folders'||action==='list'){
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    if(!existsSync(join(maildir,'cur')))throw new Error('The mailbox does not exist on this server.');
+    const folders=[{name:'INBOX',path:maildir},{name:'Junk',path:join(maildir,'.Junk')},{name:'Drafts',path:join(maildir,'.Drafts')},{name:'Sent',path:join(maildir,'.Sent')},{name:'Trash',path:join(maildir,'.Trash')}];
+    return {ok:true,folders};
+   }
+   const folderPathFor=(maildir,requested)=>{
+    const key=String(requested||'INBOX').toLowerCase();
+    const map={inbox:maildir,drafts:join(maildir,'.Drafts'),sent:join(maildir,'.Sent'),trash:join(maildir,'.Trash'),junk:join(maildir,'.Junk')};
+    return map[key]||join(maildir,'.'+safe(String(requested||'INBOX')));
+   };
+   if(action==='messages'){
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    const folderPath=folderPathFor(maildir,values.folder);
+    const query=String(values.query||'').toLowerCase();
+    const results=[];
+    const collect=dir=>{
+     if(!existsSync(dir))return;
+     for(const sub of ['cur','new']){
+      const subDir=join(dir,sub);
+      if(!existsSync(subDir))continue;
+      for(const entry of readdirSync(subDir,{withFileTypes:true}).slice(0,500)){
+       if(!entry.isFile())continue;
+       const full=join(subDir,entry.name);
+       const raw=readFileSync(full,'utf8');
+       const headers=raw.slice(0,raw.indexOf('\r\n\r\n')>0?raw.indexOf('\r\n\r\n'):raw.indexOf('\n\n')>0?raw.indexOf('\n\n'):raw.length);
+       const subject=/^subject:\s*(.*)$/im.exec(headers)?.[1]||'';
+       const from=/^from:\s*(.*)$/im.exec(headers)?.[1]||'';
+       const date=/^date:\s*(.*)$/im.exec(headers)?.[1]||'';
+       const seen=sub==='cur';
+       if(query&&!(subject+' '+from+' '+raw.slice(headers.length)).toLowerCase().includes(query))continue;
+       results.push({folder:String(values.folder||'INBOX'),file:entry.name,subject,from,date,seen,size:statSync(full).size});
+      }
+     }
+    };
+    collect(folderPath);
+    results.sort((a,b)=>a.file<b.file?-1:1).reverse();
+    return {ok:true,messages:results.slice(0,200),folder:String(values.folder||'INBOX')};
+   }
+   if(action==='message'){
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    const folderPath=folderPathFor(maildir,values.folder);
+    const file=basename(String(values.file||''));
+    const inCur=join(folderPath,'cur',file),inNew=join(folderPath,'new',file);
+    const target=existsSync(inCur)?inCur:existsSync(inNew)?inNew:null;
+    if(!target||!resolve(target).startsWith(mailRoot+sep))throw new Error('That message does not exist.');
+    const raw=readFileSync(target,'utf8');
+    if(values.markRead&&dirname(target)===join(folderPath,'new'))renameSync(target,join(folderPath,'cur',file));
+    return {ok:true,raw};
+   }
+   if(action==='save'){
+    // Save a composed/draft message into a folder (Drafts or Sent) as a real message file.
+    const domain=safe(values.domain),local=safe(values.local);
+    const maildir=join(mailRoot,domain,local);
+    const folderPath=folderPathFor(maildir,values.folder||'Drafts');
+    if(!existsSync(join(folderPath,'cur')))throw new Error('The folder does not exist for this mailbox.');
+    const content=Buffer.isBuffer(values.content)?values.content:Buffer.from(String(values.content||''),'utf8');
+    if(content.length>50*1024*1024)throw new Error('Messages are limited to 50 MB.');
+    const name=Date.now()+'.'+randomBytes(6).toString('hex')+'.host:2,S';
+    writeFileSync(join(folderPath,'cur',name),content,{mode:0o600});
+    return {ok:true,file:name};
+   }
+   if(action==='dkim.generate'){
+    const selector=safe(values.selector||'default');
+    mkdirSync(dkimRoot,{recursive:true,mode:0o750});
+    const keyPath=join(dkimRoot,selector+'.'+safe(values.domain)+'.key');
+    if(!existsSync(keyPath)){
+     const gen=spawnSync('openssl',['genrsa','-out',keyPath,'2048'],{timeout:30_000});
+     if(gen.status!==0)throw new Error('DKIM key generation failed: is openssl installed?');
+    }
+    chmodSync(keyPath,0o600);
+    const pub=spawnSync('openssl',['rsa','-in',keyPath,'-pubout'],{encoding:'utf8',timeout:15_000});
+    if(pub.status!==0)throw new Error('DKIM public key extraction failed.');
+    const txt='v=DKIM1; k=rsa; p='+pub.stdout.replace(/-----(BEGIN|END) PUBLIC KEY-----/g,'').replace(/\s+/g,'');
+    return {ok:true,selector,keyPath,txtRecord:txt};
+   }
+   if(action==='queue'){
+    const result=binaries.postqueue&&existsSync(binaries.postqueue)?spawnSync(binaries.postqueue,['-p'],{encoding:'utf8',timeout:15_000}):{status:0,stdout:''};
+    const entries=result.stdout.split('\n').filter(line=>/^[0-9A-F]{10,16}\*/.test(line)||/^\s*[\w.]+@/.test(line)).slice(0,50);
+    return {ok:true,queue:entries,empty:!entries.length};
+   }
+   throw new Error('Unknown mail operation.');
+  },
   async 'app.delete'(values){
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');
    try{ctl('stop','vps-app-'+values.slug);}catch{}
