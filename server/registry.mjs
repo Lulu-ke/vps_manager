@@ -117,9 +117,9 @@ function secretId(appId,key){return 'appenv.'+appId+'.'+key;}
    const hasToken=existing?Boolean(existing.has_token)||!!values.token:!!values.token;
    if(values.token)store.setSecret('github.token.'+app.id,values.token);
    if(!existing&&values.token===undefined)store.setSecret('github.token.'+app.id,'');
-   const digest=digest(webhookSecret);
-   if(existing)run('UPDATE github_links SET repo=?,branch=?,has_token=?,webhook_digest=? WHERE id=?',values.repo,values.branch,hasToken?1:0,digest,existing.id);
-   else run('INSERT INTO github_links(app_id,repo,branch,has_token,webhook_digest,created_at) VALUES(?,?,?,?,?,?)',app.id,values.repo,values.branch,hasToken?1:0,digest,now());
+   const secretDigest=digest(webhookSecret);
+   if(existing)run('UPDATE github_links SET repo=?,branch=?,has_token=?,webhook_digest=? WHERE id=?',values.repo,values.branch,hasToken?1:0,secretDigest,existing.id);
+   else run('INSERT INTO github_links(app_id,repo,branch,has_token,webhook_digest,created_at) VALUES(?,?,?,?,?,?)',app.id,values.repo,values.branch,hasToken?1:0,secretDigest,now());
    store.audit('app.github_linked');
    return {repo:values.repo,branch:values.branch,hasToken};
   });

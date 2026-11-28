@@ -200,7 +200,8 @@ export function createWorkload(key,{now=Date.now,random=id=>randomBytes(id),exec
  async function fetchTarball(url,token,target,fetcher){
  return new Promise((resolve,reject)=>{
   const headers={'User-Agent':'vps-manager-workload','Accept':'application/vnd.github+json',...(token?{Authorization:'Bearer '+token}:{})};
-  const request=(fetcher||https.get)({url,headers},response=>{
+  const transport=fetcher||(String(url).startsWith('http:')?http.get:https.get);
+  const request=transport(url,{headers},response=>{
    if(response.statusCode!==200){response.resume();reject(new Error('Source fetch failed (HTTP '+response.statusCode+'). Check the repository, branch and token.'));return;}
    const file=createWriteStream(target,{mode:0o600});let bytes=0;
    response.on('data',chunk=>{bytes+=chunk.length;if(bytes>64*1024*1024){request.destroy(new Error('Source exceeds the 64 MB limit.'));}});
@@ -217,7 +218,7 @@ const operations={
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');
    if(!/^[0-9]{14}-[0-9a-f]{6}$/.test(values.revision))throw new Error('Invalid revision id.');
    if(!Number.isInteger(values.port)||values.port<PORT_RANGE[0]||values.port>PORT_RANGE[1])throw new Error('Invalid port.');
-   if(!/^https:\/\/[a-z0-9.-]+\//.test(values.url||''))throw new Error('Invalid source URL.');
+   if(!/^https?:\/\/[a-z0-9.-]+(?::\d+)?\/.+/.test(values.url||''))throw new Error('Invalid source URL.');
    const work=resolve(root,values.slug);
    mkdirSync(join(work,'builds'),{recursive:true,mode:0o750});
    const logPath=join(work,'builds',values.jobId+'.log');

@@ -5,7 +5,7 @@ import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {isDirectExecution} from './entrypoint.mjs';
 import {createHash,createHmac} from 'node:crypto';
-import {openStore,hashPassword,verifyPassword,equal,digest} from './store.mjs';
+import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.mjs';
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
 import {createSecurity} from './security.mjs';
@@ -67,7 +67,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    const url=new URL(req.url,origin),path=url.pathname;
    if(path.startsWith('/api/')){
     if(req.method==='POST'&&path.startsWith('/api/webhooks/github/')){
-     const slug=decodeURIComponent(path.split('/')[3]);
+     const slug=decodeURIComponent(path.split('/')[4]);
      const app=registry.application(slug);if(!app)throw fault(404,'unknown_webhook','Unknown webhook.');
      const link=registry.githubLink(slug);if(!link)throw fault(404,'unknown_webhook','No repository is connected to this application.');
      const raw=[];let rawSize=0;
@@ -85,9 +85,10 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const ref=String(payload.ref||'');
      if(!ref.startsWith('refs/heads/')||ref.slice('refs/heads/'.length)!==link.branch)return send(res,200,{ok:true,ignored:ref||'no branch ref'});
      const token=registry.githubToken(slug);
-     const revision=new Date().toISOString().replace(/\D/g,'').slice(0,14)+createHash('sha256').update(delivery).digest('hex').slice(0,6);
+     const revision=new Date().toISOString().replace(/\D/g,'').slice(0,14)+'-'+createHash('sha256').update(delivery).digest('hex').slice(0,6);
+     const githubBase=String(config.githubFetchBase||'https://codeload.github.com');
      const info=store.transaction(()=>{const rev=store.run('INSERT INTO revisions(app_id,revision,source,status,created_at) VALUES(?,?,?,?,?)',app.id,revision,'github','building',Date.now());store.run('INSERT INTO builds(app_id,revision_id,job_id,state,created_at) VALUES(?,?,?,?,?)',app.id,rev.lastInsertRowid,'b'+revision,'queued',Date.now());store.run('UPDATE applications SET status=? WHERE id=?','building',app.id);});
-     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',port:app.port,healthPath:'/',repo:link.repo,branch:link.branch,token,url:'https://codeload.github.com/'+link.repo+'/tar.gz/refs/heads/'+link.branch,env:registry.getEnv(slug)}});
+     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',port:app.port,healthPath:'/',repo:link.repo,branch:link.branch,token,url:githubBase+'/'+link.repo+'/tar.gz/refs/heads/'+link.branch,env:registry.getEnv(slug)}});
      store.audit('app.webhook_deploy');
      return send(res,202,{ok:true,queued:true,revision});
     }

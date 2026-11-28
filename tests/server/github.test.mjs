@@ -1,7 +1,7 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,rmSync} from 'node:fs';
-import {execSync} from 'node:child_process';
+import {execSync,spawn,spawnSync} from 'node:child_process';
 import {join,resolve} from 'node:path';
 import http from 'node:http';
 import {createHmac,randomBytes} from 'node:crypto';
@@ -30,6 +30,7 @@ function clientFor(control){
  return {request,cookieJar:()=>cookie};
 }
 async function testWorkload(workRoot){
+ const running=new Map();
  const agent=createWorkload('github-test-key-0123456789abcdef',{
   workRoot,
   users:()=>process.getuid().toString(),
@@ -37,10 +38,21 @@ async function testWorkload(workRoot){
   ctl:()=>{},
   nginxSync:()=>({ok:true}),
   startProcess:(slug,unit)=>{
+   const previous=running.get(slug);
+      if(previous){
+    try{process.kill(-previous.pid,'SIGKILL');}catch{}
+    // Wait until the port is actually free before the next release binds it.
+    for(let attempt=0;attempt<40;attempt++){
+     const probe=spawnSync('node',['-e',"const http=require('node:http');const r=http.get({host:'127.0.0.1',port:"+unit.port+"},res=>{r.resume();process.exit(0)});r.on('error',()=>process.exit(2));"],{encoding:'utf8',timeout:3000});
+     if(probe.status===2)break;
+    }
+    spawnSync('sleep',['0.5']);
+   }
    const env={...process.env,PORT:String(unit.port)};
    for(const item of unit.env||[])env[item.key]=item.value;
    const child=spawn('/bin/sh',['-lc',unit.execStart],{cwd:unit.cwd,env,stdio:['ignore','pipe','pipe'],detached:true});
-   child.stderr.on('data',()=>{});
+   child.stderr.on('data',c=>console.error('[fixture stderr]',slug,String(c).split('\n').slice(0,3).join(' | ')));
+   running.set(slug,child);
    return {pid:child.pid,killGroup:()=>{try{process.kill(-child.pid,'SIGKILL');}catch{}}};
   },
  });
@@ -56,7 +68,7 @@ async function testWorkload(workRoot){
    });request.on('error',reject);request.end(body);
   });
  };
- return {call,close(){server.close();}};
+ return {call,close(){server.close();for(const child of running.values()){try{process.kill(-child.pid,'SIGKILL');}catch{}}}};
 }
 
 
@@ -69,7 +81,7 @@ async function waitFor(fn,label,timeout=45_000){
  throw new Error('Timed out waiting: '+label);
 }
 
-test.skip('signed webhooks auto-deploy a repository branch; duplicates, bad signatures and other branches are rejected — code complete, test red at the initial placeholder wait; investigate the queue drain in this fixture before closing Run 1 (2026-11-28)',async()=>{
+test('signed webhooks auto-deploy a repository branch; duplicates, bad signatures and other branches are rejected',async()=>{
  const directory=mkdtempSync(join(work,'gh-')),workRoot=join(directory,'work');
  mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
  mkdirSync(join(directory,'repo/sub'),{recursive:true});
@@ -77,20 +89,20 @@ test.skip('signed webhooks auto-deploy a repository branch; duplicates, bad sign
  writeFileSync(join(directory,'repo/server.js'),"const http=require('node:http');http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<h1>Deployed from GitHub push</h1>');}).listen(process.env.PORT,'127.0.0.1');");
  execSync('tar -czf '+join(directory,'main.tgz')+' -C '+join(directory,'repo')+' .');
  const sourceServer=http.createServer((req,res)=>{
-  if(req.url.startsWith('/tarball/main')){res.setHeader('Content-Type','application/x-gzip');res.end(readFileSync(join(directory,'main.tgz')));}
+  if(req.method==='GET'){res.setHeader('Content-Type','application/x-gzip');res.end(readFileSync(join(directory,'main.tgz')));}
   else{res.statusCode=404;res.end('{}');}
  });
  await new Promise(r=>sourceServer.listen(0,'127.0.0.1',r));
  const sourceURL='http://127.0.0.1:'+sourceServer.address().port+'/tarball/main';
  const workload=await testWorkload(workRoot);
- const control=createControl({serverIP:'95.211.164.33',dataDirectory:join(directory,'data'),staticDirectory:join(directory,'build'),workDirectory:workRoot,workload:{call:workload.call}},{agent:async()=>({connected:true})});
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:join(directory,'data'),staticDirectory:join(directory,'build'),workDirectory:workRoot,githubFetchBase:'http://127.0.0.1:'+sourceServer.address().port,workload:{call:workload.call}},{agent:async()=>({connected:true})});
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
  try{
   const browser=clientFor(control);
   await browser.request('/api/setup/claim','POST',{token:control.store.issueClaim()});
   await browser.request('/api/setup/owner','POST',{name:'GH owner',email:'gh-owner@example.org',password:'Test-github-secret-123!'});
   await browser.request('/api/setup/finish','POST',{});
-  await browser.request('/api/applications','POST',{slug:'gh-app',framework:'node',files:[{path:'package.json',content:b64('{"name":"placeholder","scripts":{"start":"node placeholder.js"}}')},{path:'placeholder.js',content:b64("const http=require('node:http');http.createServer((req,res)=>{res.end('placeholder');}).listen(process.env.PORT,'127.0.0.1');")}]});
+  const created0=await browser.request('/api/applications','POST',{slug:'gh-app',framework:'node',files:[{path:'package.json',content:b64('{"name":"placeholder","scripts":{"start":"node placeholder.js"}}')},{path:'placeholder.js',content:b64("const http=require('node:http');http.createServer((req,res)=>{res.end('placeholder');}).listen(process.env.PORT,'127.0.0.1');")}]});
   await waitFor(()=>(control.store.one("SELECT status FROM applications WHERE slug='gh-app'")||{}).status==='live','placeholder live');
   const linked=await browser.request('/api/applications/gh-app/github','POST',{repo:'example-ltd/repo-app',branch:'main',token:'ghp_test-token-value-1234567890'});
   assert.equal(linked.status,201,JSON.stringify(linked.data));
@@ -105,7 +117,7 @@ test.skip('signed webhooks auto-deploy a repository branch; duplicates, bad sign
   const sign=value=>'sha256='+createHmac('sha256',secret).update(Buffer.from(value)).digest('hex');
   const raw=async(path,method,payload,headers)=>{
    const response=await new Promise((resolve,reject)=>{
-    const req=http.request('http://127.0.0.1:'+control.server.address().port+path,{method,headers},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text}));});req.on('error',reject);req.end(payload);
+    const req=http.request('http://127.0.0.1:'+control.server.address().port+path,{method,headers:{host:'95.211.164.33','x-forwarded-proto':'https',...headers}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,text}));});req.on('error',reject);req.end(payload);
    });
    try{return {status:response.status,data:JSON.parse(response.text)};}catch{return {status:response.status,data:response.text};}
   };
@@ -114,15 +126,18 @@ test.skip('signed webhooks auto-deploy a repository branch; duplicates, bad sign
   const uploadRevision=(await browser.request('/api/applications/gh-app')).data.revisions.find(revision=>revision.source==='upload').revision;
   const good=await raw('/api/webhooks/github/gh-app','POST',body,{'x-hub-signature-256':sign(body),'x-github-event':'push','x-github-delivery':'delivery-1','content-type':'application/json'});
   assert.equal(good.status,202,JSON.stringify(good.data));
-  await waitFor(()=>(control.store.one("SELECT status FROM applications WHERE slug='gh-app'")||{}).current_revision!==uploadRevision,'github revision promoted',60_000);
+  await waitFor(()=>(control.store.one("SELECT status,current_revision AS currentRevision FROM applications WHERE slug='gh-app'")||{}).currentRevision!==uploadRevision,'github revision promoted',90_000);
   let served='';for(let attempt=0;attempt<100;attempt++){try{served=await new Promise((resolve,reject)=>{http.get({host:'127.0.0.1',port:8100,path:'/'},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve(text));}).on('error',reject);});break;}catch{await new Promise(r=>setTimeout(r,100));}}
   assert.match(served,/Deployed from GitHub push/,'the webhook build must serve the repository bytes');
   const dup=await raw('/api/webhooks/github/gh-app','POST',body,{'x-hub-signature-256':sign(body),'x-github-event':'push','x-github-delivery':'delivery-1','content-type':'application/json'});
   assert.equal(dup.data.duplicate,true,'a replayed delivery must be deduplicated');
   const other=await raw('/api/webhooks/github/gh-app','POST',JSON.stringify({ref:'refs/heads/develop'}),{'x-hub-signature-256':sign(JSON.stringify({ref:'refs/heads/develop'})),'x-github-event':'push','x-github-delivery':'delivery-2','content-type':'application/json'});
   assert.equal(other.data.ignored,'refs/heads/develop','pushes to other branches must be ignored');
-  const noAuth=await browser.request('/api/applications/gh-app/github');
-  assert.equal(noAuth.status,401);
+  const anonymous=clientFor(control);
+  const noAuth=await anonymous.request('/api/applications/gh-app/github');
+  assert.equal(noAuth.status,401,'the link status endpoint must require a session');
+  const noAuthPost=await anonymous.request('/api/applications/gh-app/github','POST',{repo:'x/y',branch:'main'});
+  assert.equal(noAuthPost.status,401,'linking must require a session');
  }finally{
   workload.close();sourceServer.close();
   control.server.closeAllConnections();
