@@ -1,6 +1,6 @@
 # Initial server release
 
-This release adds an actual Node.js control API and a constrained status agent to the preserved Svelte interface. No VPS installation has been performed from this workspace: direct SSH to the supplied server returned `Network is unreachable`. GitHub read/write access was verified separately. The operator credentials are not part of this repository or release.
+This release adds an actual Node.js control API and a constrained status agent to the preserved Svelte interface. Direct workspace SSH is blocked; the user ran alpha.2 from their own terminal. Packages and a trusted IP certificate were installed, but the final API health check returned 502. Alpha.3 fixes a locally reproduced symlink-related startup bug. GitHub read/write access was verified separately. The operator credentials are not part of this repository or release.
 
 ## What is implemented
 
@@ -18,13 +18,13 @@ Everything else in the workspace remains labelled preview functionality. Browser
 
 ## Install and onboard
 
-The published alpha is [v0.1.0-alpha.2](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.2). Its remote archive and immutable bootstrap were downloaded again and verified against the locally built files.
+The published alpha is [v0.1.0-alpha.3](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.3). Its remote archive and immutable bootstrap were downloaded again and verified against the locally built files.
 
 After connecting to the VPS as root, download this exact bootstrap and run it:
 
 ```sh
 curl --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.2/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.3/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
@@ -37,7 +37,7 @@ The preflight stops for unsupported hosts, occupied ports 80/443 or an existing 
 
 After installation, open the private HTTPS claim URL printed in the terminal, create your own administrator/password and choose IP access or a pending dashboard domain. Do not paste the raw link into logs/issues. A replacement link can be issued with `sudo vps-manager claim` only while the server is unowned; this replaces previous claims. Once owned, that command only prints the ordinary sign-in URL. Account recovery is not implemented.
 
-A failed ACME request leaves the installation resumable. Resolve the reported reachability/challenge problem and rerun the same installer. Do not bypass browser certificate warnings. The user confirmed Ubuntu 26.04.1 LTS on x86_64; alpha.1 stopped at its OS allowlist before package installation. Alpha.2 adds 26.04 acceptance. Systemd/nginx/ACME behavior has not yet been exercised on this VPS; this is an alpha release, not a verified production installation.
+A failed ACME request leaves the installation resumable. Resolve the reported reachability/challenge problem and rerun the same installer. Do not bypass browser certificate warnings. The user confirmed Ubuntu 26.04.1 LTS on x86_64. Alpha.2 installed packages, obtained the IP certificate and enabled units, but services exited before listening because their main-module check did not resolve the current-release symlink. Alpha.3 fixes this and adds bounded health-failure diagnostics. Rerun the new bootstrap to select the corrected release while reusing configuration, state and the existing certificate. Healthy services and completed browser onboarding still need verification.
 
 ## Layout
 

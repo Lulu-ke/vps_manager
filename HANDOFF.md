@@ -4,11 +4,17 @@ Repository: https://github.com/Lulu-ke/vps_manager. This is the approved SvelteK
 
 ## Current outcome and blocker
 
-The operator supplied GitHub and VPS credentials outside source. GitHub write access was verified. Direct SSH to `95.211.164.33:22` returned `Network is unreachable` before authentication. The user subsequently connected from PowerShell and reported Ubuntu 26.04.1 LTS (x86_64, kernel 7.0.0-43, 98.33 GB root filesystem). Alpha.1 passed its archive checksum and stopped at the OS allowlist before package installation. No certificate or administrator has been created. Do not treat a built release as evidence of a successful server installation. A supported SSH-capable terminal is needed to run the published immutable bootstrap command and inspect its result. Do not route SSH through another runner to circumvent this workspace restriction.
+The operator supplied GitHub and VPS credentials outside source. GitHub read/write access is verified; workspace SSH still fails with `Network is unreachable`. The user is running commands through their own SSH terminal. Reported host: Ubuntu 26.04.1 LTS, x86_64, kernel 7.0.0-43, 5,920 MiB RAM and a 98.33 GB root filesystem.
+
+Alpha.2 passed preflight and installed nginx, Node 24.22.3, Python 3.14 venv/Certbot 5.4.0, service accounts/configuration and systemd units. Certbot successfully obtained the IP certificate, reporting expiry 2026-12-05. The renewal timer was enabled. Nginx configuration checks passed, but all public API health requests returned 502; no claim link or owner was created.
+
+A local child-process reproduction identified the startup bug: `process.argv[1]` contains `/opt/vps-manager/current/...`, but Node resolves `import.meta.url` to the physical release. The old comparison is false, so both services exit successfully without starting. Alpha.3 resolves both paths through `server/entrypoint.mjs`. Regression tests cover direct/symlink entrypoints and import-only behavior. Installer health failures now print service status and bounded startup journals. No certificate, configuration or state reset is required; rerun the new bootstrap to install the corrected release and reuse the existing certificate.
+
+Actual alpha.3 service/socket health, renewal execution and browser onboarding still need confirmation from the VPS. Do not route SSH through another runner to circumvent this workspace restriction.
 
 The private review site is the previously published UI at https://portside-vps-console.spiritedghat4.chatgpt.site. It has not been changed into the live server installation. The user-owned GitHub repository is the deployment source for the new server release.
 
-Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.2. It adds Ubuntu 26.04 and point-release acceptance through the tested `installer/platform.sh` classifier; unsupported releases still fail. The new command is in `docs/SERVER_SETUP.md`. The older alpha.1 assets stay unchanged. A supported OS gate is not evidence that systemd, nginx or ACME have been verified on the actual VPS.
+Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.3. It preserves Ubuntu 26.04 support and fixes control/agent startup through the versioned `current` symlink. The new command is in `docs/SERVER_SETUP.md`. Previous release assets stay unchanged.
 
 The user-provided SSH ED25519 fingerprint is `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`; verify it when establishing an authorized connection.
 
@@ -40,7 +46,7 @@ npm run package:release
 
 `npm test` includes frozen reference workflows, OpenSSL interoperability, compiled native Svelte page/form parity and real API negative/security/persistence tests. The native live forms are exercised through the real API with an in-memory cookie jar. All pass; Svelte check has zero errors/warnings and the server build succeeds.
 
-Agent HMAC tests use loopback transport: Unix-socket binds are prohibited in this workspace. Actual socket permissions, installer OS preflight, systemd/nginx, public IP certificate issuance/renewal, restart persistence and browser/device layout remain unverified. The managed browser preview was unavailable. The 1 GB / 1 vCPU / 10 GB target has not been benchmarked.
+Agent HMAC tests use loopback transport: Unix-socket binds are prohibited in this workspace. User output verifies OS preflight, package/runtime installation, nginx syntax and IP certificate issuance. Agent/control socket permissions and startup, renewal execution, restart persistence and browser/device layout still need verification after alpha.3. The managed browser preview was unavailable. The 1 GB / 1 vCPU / 10 GB target has not been benchmarked.
 
 `npm run package:source` refreshes the portable source ZIP. `scripts/package-release.py` creates the prebuilt server release from `build/`, `server/` and `installer/`, with a file integrity manifest; source ZIPs and the standalone prototype are excluded. `installer/bootstrap.sh` verifies an exact archive SHA-256 before extraction. The bootstrap is excluded from its own archive to avoid circular hashes. If changing release code, create a new release/version/hash and update the bootstrap rather than silently replacing a published artifact. Releases are checksummed; separate cryptographic release signing is not implemented.
 

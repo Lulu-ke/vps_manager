@@ -2,7 +2,8 @@ import http from 'node:http';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync} from 'node:fs';
 import {resolve,sep,extname} from 'node:path';
 import {isIP} from 'node:net';
-import {domainToASCII,fileURLToPath} from 'node:url';
+import {domainToASCII} from 'node:url';
+import {isDirectExecution} from './entrypoint.mjs';
 import {createHash} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest} from './store.mjs';
 import {agentStatus} from './agent.mjs';
@@ -58,4 +59,4 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
  return {server,store,close:()=>new Promise(resolve=>server.close(()=>{store.close();resolve();}))};
 }
-if(process.argv[1]&&fileURLToPath(import.meta.url)===process.argv[1]){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}
+if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

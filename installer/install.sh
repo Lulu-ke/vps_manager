@@ -173,6 +173,11 @@ systemctl restart vps-manager-agent.service vps-manager.service
 nginx -t
 systemctl reload nginx
 # No claim is issued until the public URL passes normal CA and hostname validation.
-curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --retry-delay 2 "https://$server_ip/api/setup/status" >/dev/null
+if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --retry-delay 2 "https://$server_ip/api/setup/status" >/dev/null; then
+ echo 'Control service health check failed. Service status and startup logs follow:' >&2
+ systemctl --no-pager --full status vps-manager-agent.service vps-manager.service >&2 || true
+ journalctl --no-pager -u vps-manager-agent.service -u vps-manager.service -n 40 >&2 || true
+ exit 1
+fi
 vps-manager claim
 printf '\nInstalled %s. Application/database/mail execution is not connected in this first release.\n' "$release_id"

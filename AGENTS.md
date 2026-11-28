@@ -1,6 +1,6 @@
 # Working on this console
 
-Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; installation on the actual VPS is blocked by workspace SSH networking. Read `docs/SERVER_SETUP.md`.
+Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; the user has installed alpha.2 through their SSH terminal. IP HTTPS succeeded; the control API health check returned 502. Alpha.3 fixes a reproduced symlink-related startup bug; host health needs verification. Read `docs/SERVER_SETUP.md`.
 
 ## Run and verify
 
@@ -25,11 +25,11 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 ## Trust boundaries
 
 - Browser flags, claims, account plans and demo API tokens are never production authentication.
-- Nothing has been installed on the proposed VPS. Its IP is configuration, not proof of a connection or certificate.
+- User logs confirm nginx, Node, Certbot and service units were installed and an IP certificate was issued. Control/agent health has not yet passed; no owner has been created.
 - Never commit credentials, raw claims, passwords, SSH private material or live environment values. SSH private exports are encrypted and held in memory only.
 - Production browser operations call an authenticated control API. Privileged Docker/filesystem/SSH/terminal work belongs to an independently authenticated constrained agent.
 - Follow `docs/INSTALLATION_FLOW.md`, `docs/SVELTE_MIGRATION.md` and `contracts/setup.openapi.json`; proposed endpoints are not implemented APIs.
-- Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Direct SSH returned Network is unreachable; no VPS connection or modification has been made. Record completed host checks in `HANDOFF.md`.
+- Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Direct SSH returned Network is unreachable; this workspace has made no direct VPS connection. The user is running the installer and supplying its output. Record completed host checks in `HANDOFF.md`.
 
 ## Server slice
 
