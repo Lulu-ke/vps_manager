@@ -284,6 +284,7 @@ const operations={
    const link=join(work,'.current-'+random(4).toString('hex'));
    symlinkSync(join('releases',values.revision),link);
    renameSync(link,join(work,'current'));
+   try{chmodSync(work,0o751);}catch{}// nginx (www-data) traverses the app dir to serve release files
    return {ok:true,release:result.release,health:probe,logPath:result.logPath};
   },
   async 'appctl'(values){
