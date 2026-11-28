@@ -970,7 +970,14 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    let decoded;try{decoded=decodeURIComponent(path);}catch{throw fault(400,'invalid_path','Invalid path.');}if(decoded.split('/').some(part=>part.startsWith('.')||part.includes('\\'))||decoded.includes('\0'))throw fault(404,'not_found','File not found.');
    const target=resolve(root,'.'+decoded);if(target!==root&&!target.startsWith(root+sep))throw fault(404,'not_found','File not found.');
    let file;try{file=realpathSync(target);if(!file.startsWith(root+sep)||!statSync(file).isFile()||!types[extname(file)])file=null;}catch{file=null;}
-   if(!file){if(path!=='/'&&path!=='/index.html')throw fault(404,'not_found','File not found.');res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(req.method==='HEAD'?undefined:index);}
+   if(!file){
+    // SPA fallback: deep links and page refreshes serve the app shell; only
+    // asset-like paths (with an extension or under /_app/) are real 404s.
+    const looksLikeAsset=extname(decoded)!==''||decoded.startsWith('/_app/');
+    if(looksLikeAsset||!['GET','HEAD'].includes(req.method))throw fault(404,'not_found','File not found.');
+    res.setHeader('Content-Type','text/html; charset=utf-8');
+    return res.end(req.method==='HEAD'?undefined:index);
+   }
    if(path.startsWith('/_app/immutable/'))res.setHeader('Cache-Control','public,max-age=31536000,immutable');res.setHeader('Content-Type',types[extname(file)]);res.end(req.method==='HEAD'?undefined:readFileSync(file));
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });

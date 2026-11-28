@@ -130,3 +130,39 @@ async function testWorkload(workRoot){
  return {call:async()=>({ok:true}),close(){server.close();}};
 }
 void signature;
+
+test('Run 5: deep links and refreshes serve the SPA shell; assets still 404',async()=>{
+ const directory=mkdtempSync(join(work,'r5spa-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html><body>Console</body></html>');
+ writeFileSync(join(directory,'build/app.js'),'console.log(1)');
+ const store=openStore(join(dataDir));
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:async()=>({ok:true})}},{store});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const base='http://127.0.0.1:'+control.server.address().port;
+  const fetchPage=async path=>{
+   const response=await new Promise((resolve,reject)=>{
+    const request=http.request(base+path,{method:'GET',headers:{host:'95.211.164.33','x-forwarded-proto':'https'}},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve({status:res.statusCode,type:res.headers['content-type'],text}));});
+    request.on('error',reject);request.end();
+   });
+   return response;
+  };
+  const overview=await fetchPage('/overview');
+  assert.equal(overview.status,200,'deep link serves the shell');
+  assert.ok(overview.text.includes('Console'),'the shell content is served');
+  assert.match(overview.type,/text\/html/);
+  const settings=await fetchPage('/settings/backups');
+  assert.equal(settings.status,200,'nested deep links serve the shell too');
+  const asset=await fetchPage('/app.js');
+  assert.equal(asset.status,200,'real assets still serve');
+  assert.match(asset.type,/javascript/);
+  const missing=await fetchPage('/_app/immutable/missing.js');
+  assert.equal(missing.status,404,'missing assets still 404');
+  const trailing=await fetchPage('/applications/some-app/logs/abc');
+  assert.equal(trailing.status,200,'multi-segment deep links serve the shell');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
