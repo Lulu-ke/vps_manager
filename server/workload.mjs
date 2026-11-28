@@ -312,6 +312,7 @@ const operations={
    const link=join(work,'.current-'+random(4).toString('hex'));
    symlinkSync(join('releases',values.revision),link);
    renameSync(link,join(work,'current'));
+   try{chmodSync(work,0o751);}catch{}// nginx (www-data) traverses the app dir to serve release files; listing stays denied
    const unit='/etc/systemd/system/vps-app-'+values.slug+'.service';
    if(existsSync(unit)){try{ctl('restart','vps-app-'+values.slug);}catch(error){return {ok:false,error:error.message};}}
    return {ok:true};

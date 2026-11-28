@@ -124,7 +124,7 @@ chmod 0640 /etc/vps-manager/agent.key
 if [[ ! -f /etc/vps-manager/workload.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/workload.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o600})"; fi
 chown root:vpsmanager /etc/vps-manager/workload.key
 chmod 0640 /etc/vps-manager/workload.key
-install -d -m 0750 -o root -g root /var/lib/vps-manager-work
+install -d -m 0751 -o root -g root /var/lib/vps-manager-work
 python3 - "$server_ip" <<'PY'
 import json,sys,pathlib,os
 p=pathlib.Path('/etc/vps-manager/config.json')
