@@ -203,3 +203,40 @@ if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --re
 fi
 vps-manager claim
 printf '\nInstalled %s. Monitoring and Security are connected; process/database/mail tools remain previews.\n' "$release_id"
+
+# Optional mail bundle: self-hosted SMTP/IMAP (postfix+dovecot). Only installed
+# when MAIL_BUNDLE=1 is exported; the dashboard works without it and reports
+# send functionality as unconfigured.
+if [[ "${MAIL_BUNDLE:-0}" == "1" ]]; then
+ export DEBIAN_FRONTEND=noninteractive
+ apt-get -y install postfix dovecot-imapd >/tmp/vps-manager-mail-apt.log 2>&1 || { tail -5 /tmp/vps-manager-mail-apt.log >&2; }
+ install -d -m 0750 -o vmail -g vmail /var/vmail 2>/dev/null || { useradd --system --uid 5000 --user-group --home-dir /var/vmail --shell /usr/sbin/nologin vmail || true; install -d -m 0750 -o vmail -g vmail /var/vmail; }
+ cat > /etc/vps-manager/mail.env <<MILENV
+# SMTP submission used by the dashboard webmail (postfix on localhost).
+# Outbound delivery to the internet additionally depends on provider policy
+# (port 25), PTR/rDNS for the IP and domain reputation.
+MAIL_ENABLED=1
+MILENV
+ chmod 0640 /etc/vps-manager/mail.env
+ postconf -e "virtual_mailbox_domains=/etc/vps-manager/mail-domains" 2>/dev/null || true
+ postconf -e "virtual_mailbox_base=/var/vmail" 2>/dev/null || true
+ postconf -e "virtual_mailbox_maps=hash:/etc/vps-manager/mail-maps" 2>/dev/null || true
+ postconf -e "virtual_uid_maps=static:5000" 2>/dev/null || true
+ postconf -e "virtual_gid_maps=static:5000" 2>/dev/null || true
+ postconf -e "mynetworks=127.0.0.0/8 [::1]/128" 2>/dev/null || true
+ postconf -e "home_mailbox=" 2>/dev/null || true
+ touch /etc/vps-manager/mail-domains /etc/vps-manager/mail-maps
+ postmap /etc/vps-manager/mail-maps 2>/dev/null || true
+ cat > /etc/dovecot/conf.d/99-vps-manager.conf <<DOVECONF
+passdb { driver = passwd-file args = scheme=SHA512-CRYPT username_format=%u /etc/dovecot/vmail.passwd }
+userdb { driver = static args = uid=vmail gid=vmail home=/var/vmail/%d/%n }
+mail_location = maildir:/var/vmail/%d/%n
+first_valid_uid = 5000
+last_valid_uid = 5000
+DOVECONF
+ touch /etc/dovecot/vmail.passwd
+ chmod 0600 /etc/dovecot/vmail.passwd
+ chown vmail:vmail /etc/dovecot/vmail.passwd
+ systemctl enable --now dovecot.service >/dev/null 2>&1 || true
+ systemctl reload postfix.service >/dev/null 2>&1 || systemctl restart postfix.service >/dev/null 2>&1 || true
+fi
