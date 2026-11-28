@@ -67,9 +67,27 @@ console.log('PASS: both dedicated native database-tool pages render, retain data
 runtime.dispose();ui.unmount(shell);
 // Exercise the approved native forms against the real control API, with an in-memory cookie jar.
 const {mkdtempSync,mkdirSync,writeFileSync,existsSync,readFileSync,rmSync}=await import('node:fs');const {resolve,join}=await import('node:path');const http=await import('node:http');const {createControl}=await import('../server/control.mjs');
+const {createWorkload,signature:workloadSignature}=await import('../server/workload.mjs');
+const {spawn}=await import('node:child_process');
+const spawnedApps=new Set();
+const {randomBytes}=await import('node:crypto');
 mkdirSync(resolve('.vps-manager'),{recursive:true});const liveDirectory=mkdtempSync(resolve('.vps-manager')+'/ui-');mkdirSync(join(liveDirectory,'build'));writeFileSync(join(liveDirectory,'build/index.html'),'<html>Console</html>');
 mkdirSync(join(liveDirectory,'apps'));
-const live=createControl({serverIP:'95.211.164.33',dataDirectory:join(liveDirectory,'data'),staticDirectory:join(liveDirectory,'build'),appsDirectory:join(liveDirectory,'apps')});await new Promise(resolve=>live.server.listen(0,'127.0.0.1',resolve));
+mkdirSync(join(liveDirectory,'work'));
+const workloadAgent=createWorkload('parity-workload-key-0123456789ab',{workRoot:join(liveDirectory,'work'),users:()=>process.getuid().toString(),unitWriter:()=>{},ctl:()=>{},nginxSync:()=>({ok:true}),startProcess:(slug,unit)=>{const env={...process.env,PORT:String(unit.port)};for(const item of unit.env||[])env[item.key]=item.value;const child=spawn('/bin/sh',['-lc',unit.execStart],{cwd:unit.cwd,env,stdio:'ignore',detached:true});spawnedApps.add(child);return {pid:child.pid,killGroup:()=>{try{process.kill(-child.pid,'SIGKILL');}catch{}}};}});
+const workloadServer=workloadAgent.listen(0,'127.0.0.1');
+await new Promise(resolve=>workloadServer.once('listening',resolve));
+const workloadCall2=async(operation,payload)=>{
+ const timestamp=String(Date.now()),nonce=randomBytes(16).toString('hex');
+ const mac=workloadSignature('parity-workload-key-0123456789ab','POST','/v1/'+operation,timestamp,nonce);
+ const body=Buffer.from(Buffer.from(JSON.stringify(payload)).toString('base64'));
+ return await new Promise((resolve,reject)=>{
+  const request=http.request({host:'127.0.0.1',port:workloadServer.address().port,path:'/v1/'+operation,method:'POST',headers:{'x-agent-time':timestamp,'x-agent-nonce':nonce,'x-agent-mac':mac,'content-type':'application/json','content-length':body.length}},response=>{
+   let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>{try{const parsed=JSON.parse(text);if(response.statusCode!==200)reject(new Error(parsed.message||'workload failed'));else resolve(parsed);}catch(error){reject(error);}});
+  });request.on('error',reject);request.end(body);
+ });
+};
+const live=createControl({serverIP:'95.211.164.33',dataDirectory:join(liveDirectory,'data'),staticDirectory:join(liveDirectory,'build'),appsDirectory:join(liveDirectory,'apps'),workDirectory:join(liveDirectory,'work'),workload:{call:workloadCall2}});await new Promise(resolve=>live.server.listen(0,'127.0.0.1',resolve));
 let cookie='',lastCSRF='',liveReady=null;const originalFetch=globalThis.fetch;
 globalThis.fetch=async(path,options={})=>new Promise((resolve,reject)=>{const request=http.request({hostname:'127.0.0.1',port:live.server.address().port,path,method:options.method||'GET',headers:{...options.headers,host:'95.211.164.33',origin:'https://95.211.164.33','x-forwarded-proto':'https',...(cookie?{cookie}:{})}},response=>{let text='';response.on('data',value=>text+=value);response.on('end',()=>{if(response.headers['set-cookie'])cookie=response.headers['set-cookie'][0].split(';')[0];const data=JSON.parse(text);if(data.csrfToken)lastCSRF=data.csrfToken;resolve({ok:response.statusCode<400,status:response.statusCode,json:async()=>data});});});request.on('error',reject);request.end(options.body);});
 function bindForm(form,values){for(const [name,value]of Object.entries(values)){const input=form.querySelector('[name="'+name+'"]');assert.ok(input,name);input.value=value;input.dispatchEvent(new window.Event('input',{bubbles:true}));}ui.flushSync();}
@@ -119,6 +137,25 @@ try{
  assert.match(readFileSync(join(liveDirectory,'apps','panel-app','current','index.html'),'utf8'),/Deployed from the live panel/);
  assert.ok(!depTarget.textContent.includes('[object Object]'));
  ui.unmount(depPanel);depTarget.remove();globalThis.FileReader=originalFileReader;
+ // The live Applications panel must deploy a real application through the API and workload agent.
+ window.File.prototype.arrayBuffer=window.File.prototype.arrayBuffer||async function(){const dataUrl=await new Promise((resolve,reject)=>{const reader=new window.FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=reject;reader.readAsDataURL(this);});const base64=dataUrl.split(',')[1]||'';return Uint8Array.from(atob(base64),character=>character.charCodeAt(0)).buffer;};
+ const appTarget=document.createElement('div');document.body.append(appTarget);
+ const appPanel=ui.mount(ui.LiveApplications,{target:appTarget});ui.flushSync();
+ await settle(()=>appTarget.querySelector('#live-applications'),'Live applications panel did not render.');
+ await settle(()=>appTarget.textContent.includes('No applications yet'),'Applications listing did not load.');
+ const siteInput=appTarget.querySelector('#app-folder');
+ const siteFiles=[new window.File(['{"name":"panel-site","main":"server.js","scripts":{"start":"node server.js"}}'],'package.json',{type:'application/json'}),new window.File(["const http=require('node:http');http.createServer((req,res)=>{res.setHeader('Content-Type','text/html');res.end('<h1>Deployed from the applications panel</h1>');}).listen(process.env.PORT,'127.0.0.1');"],'server.js',{type:'text/javascript'})];
+ Object.defineProperty(siteInput,'files',{value:{0:siteFiles[0],1:siteFiles[1],length:2,[Symbol.iterator]:Array.prototype[Symbol.iterator]},configurable:true});
+ siteInput.dispatchEvent(new window.Event('change',{bubbles:true}));
+ await settle(()=>appTarget.textContent.includes('ready to deploy'),'The applications panel did not stage the source.');
+ const siteForm=appTarget.querySelector('#live-app-deploy');bindForm(siteForm,{slug:'panel-site'});
+ siteForm.querySelector('[name="framework"]').value='node';siteForm.querySelector('[name="framework"]').dispatchEvent(new window.Event('change',{bubbles:true}));
+ siteForm.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+ for(let attempt=0;attempt<200;attempt++){ui.flushSync();if(appTarget.textContent.includes('panel-site')&&appTarget.textContent.includes('live'))break;await new Promise(resolve=>nativeTimeout(resolve,100));}
+ assert.ok(appTarget.textContent.includes('panel-site')&&appTarget.textContent.includes('live'),'The deployed application did not reach live state in the panel.');
+ let served2='';for(let attempt=0;attempt<100;attempt++){try{served2=await new Promise((resolve,reject)=>{http.get({host:'127.0.0.1',port:8100,path:'/'},response=>{let text='';response.on('data',chunk=>text+=chunk);response.on('end',()=>resolve(text));}).on('error',reject);});break;}catch{await new Promise(resolve=>nativeTimeout(resolve,100));}}
+ assert.match(served2,/Deployed from the applications panel/,'the deployed application must serve real bytes on its own port');
+ ui.unmount(appPanel);appTarget.remove();for(const child of spawnedApps){try{process.kill(-child.pid,'SIGKILL');}catch{}}spawnedApps.clear();workloadServer.close();
  await liveRuntime.controller.action('profile',{dataset:{}});ui.flushSync();
  const accountModal=document.querySelector('#modal');assert.ok(accountModal.open,'Live profile control must open the account modal.');assert.match(accountModal.textContent,/Live native owner/);assert.match(accountModal.textContent,/live@example.org/);assert.match(accountModal.textContent,/Sign out/);assert.ok(!accountModal.textContent.includes('Demo profile'),'The live account modal must not show sample profile copy.');
  await liveRuntime.controller.action('live-sign-out',{dataset:{}});await new Promise(resolve=>nativeTimeout(resolve,0));ui.flushSync();
@@ -132,7 +169,7 @@ try{
  await settle(()=>document.querySelector('#server-login-form')&&document.querySelector('#app').textContent.includes('Your password was changed'),'Recovery must finish at sign-in.');liveReady=null;
  bindForm(document.querySelector('#server-login-form'),{email:'live@example.org',password:'Recovered-native-password-456!'});await submitNative(document.querySelector('#server-login-form'));await settle(()=>liveReady?.authenticated&&liveReady?.ready,'The recovered password must sign in to the original account.');assert.equal(live.store.owner().email,'live@example.org');
  console.log('PASS: native root-authorized recovery consumes the fragment, resets the existing owner password and returns to normal sign-in.');
- console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, visible account sign-out and sign-in forms with HttpOnly-session cookie flow.');
+ console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, visible account sign-out, live deployments panel and a real Node.js application deployed from the live UI and served on its isolated origin.');
 }finally{if(gate)ui.unmount(gate);globalThis.fetch=originalFetch;await live.close();rmSync(liveDirectory,{recursive:true,force:true});}
 const monitoringTarget=document.createElement('div');document.body.append(monitoringTarget);const savedFetch=globalThis.fetch;let metricFailure=false;
 globalThis.fetch=async path=>{assert.equal(path,'/api/server/status');return metricFailure?{ok:false,status:503,json:async()=>({message:'Agent test outage'})}:{ok:true,status:200,json:async()=>({connected:true,sampledAt:new Date().toISOString(),cpuCount:3,cpuUsagePercent:12.5,memoryTotal:6*1024**3,memoryAvailable:4*1024**3,memoryUsagePercent:100/3,diskTotal:100*1024**3,diskAvailable:80*1024**3,load:[0.1,0.2,0.3],uptime:90000,services:[{name:'nginx.service',state:'active'}]})};};

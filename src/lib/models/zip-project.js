@@ -1,6 +1,3 @@
-
-export function initialize(consoleBindings,host={}){
-const location=host.location;
 const MAX_ARCHIVE_BYTES = 20 * 1024 * 1024;
 const MAX_MANIFEST_BYTES = 512 * 1024;
 const MAX_ENTRIES = 5000;
@@ -158,6 +155,10 @@ async function open(file) {
     readFile
   };
 }
+
+export {open as readProjectZip};
+
+export function initialize(consoleBindings,host={}){
 function detect(pkg, relativeFiles, root = '.') {
   if (!pkg || typeof pkg !== 'object' || Array.isArray(pkg)) fail('package.json must contain a JSON object.');
   const dependencies = {
@@ -181,7 +182,7 @@ function detect(pkg, relativeFiles, root = '.') {
     fileCount: relativeFiles.length
   };
 }
-consoleBindings.PortsideZip = Object.freeze({
+ consoleBindings.PortsideZip = Object.freeze({
   open,
   detect,
   crc32,

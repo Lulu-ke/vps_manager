@@ -55,7 +55,8 @@ async function testWorkload(workRoot){
   startProcess:(slug,unit)=>{
    const env={...process.env,PORT:String(unit.port)};
    for(const item of unit.env||[])env[item.key]=item.value;
-   const child=spawn('/bin/sh',['-lc',unit.execStart],{cwd:unit.cwd,env,stdio:'ignore',detached:true});
+   const child=spawn('/bin/sh',['-lc',unit.execStart],{cwd:unit.cwd,env,stdio:['ignore','pipe','pipe'],detached:true});
+   child.stderr.on('data',c=>console.error('[proc-err]',String(c).slice(0,200)));
    started.push(slug);
    stopped.set(slug,()=>{try{process.kill(-child.pid,'SIGKILL');}catch{try{child.kill('SIGKILL');}catch{}}});
    return {pid:child.pid};
@@ -155,6 +156,32 @@ test('node application builds, starts a real server, passes a real health check 
   assert.equal(served.status,200);
   assert.equal(served.text,'fixture-env-secret','the environment must reach the real process');
   assert.equal(served.appHeader,'fixture');
+ }finally{
+  workload.close();
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('python application builds a real venv and serves its port',async()=>{
+ const directory=mkdtempSync(join(work,'wl-py-')),workRoot=join(directory,'work');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(directory,'data'));
+ const workload=await testWorkload(workRoot);
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:join(directory,'data'),staticDirectory:join(directory,'build'),workDirectory:workRoot,workload:{call:workload.call}},{store,agent:async()=>({connected:true})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await onboard(browser,control);
+  const files=[
+   {path:'main.py',content:b64("import http.server,os\nclass H(http.server.BaseHTTPRequestHandler):\n def do_GET(self):\n  self.send_response(200);self.send_header('Content-Type','text/plain');self.end_headers();self.wfile.write(b'python fixture '+os.environ.get('MESSAGE','').encode())\n def log_message(self,*args):pass\nhttp.server.HTTPServer(('127.0.0.1',int(os.environ.get('PORT','8100'))),H).serve_forever()")},
+  ];
+  const created=await browser.request('/api/applications','POST',{slug:'py-app',framework:'python',startCmd:'python3 main.py',env:[{key:'MESSAGE',value:'with-env'}],files});
+  assert.equal(created.status,202,JSON.stringify(created.data));
+  await waitFor(()=>(control.store.one("SELECT status FROM applications WHERE slug='py-app'")||{}).status==='live','python app live',60_000);
+  const served=await new Promise((resolve,reject)=>{http.get({host:'127.0.0.1',port:8100,path:'/'},res=>{let text='';res.on('data',c=>text+=c);res.on('end',()=>resolve(text));}).on('error',reject);});
+  assert.equal(served,'python fixture with-env');
  }finally{
   workload.close();
   control.server.closeAllConnections();
