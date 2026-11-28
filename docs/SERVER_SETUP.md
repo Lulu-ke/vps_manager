@@ -38,21 +38,21 @@ ssh root@95.211.164.33
 
 Confirm the host key using a trusted fingerprint when connecting for the first time. Enter the SSH password interactively or use your authorized SSH key.
 
-In the VPS shell, download the immutable alpha.4 bootstrap and run it:
+In the VPS shell, download the immutable alpha.5 bootstrap and run it:
 
 ```sh
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.4/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.5/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh &&
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
 
 Replace the IP for another server. To run preflight only, add `--check` to the second command. The bootstrap still downloads/verifies its archive and uses temporary extraction, but preflight-only mode does not install packages or change persistent server configuration.
 
-The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.4) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
+The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.5) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
 
 ```text
-8ff200dfe4796708ead6d732951d1ae3c625e0372be8d1c94b3f2059ce69fdd6
+c0e74b41d7cec99838b8e1c943c9c8797de9be9915544efd39c41fbfc354872f
 ```
 
 Releases are checksum-verified; a separate release-signing system is not implemented. Previous release assets stay unchanged.
@@ -92,6 +92,7 @@ If a claim expires before an owner exists, run `sudo vps-manager claim` in the V
 | `/run/vps-manager/control.sock` | Control API socket available to nginx |
 | `/run/vps-manager-agent/agent.sock` | Agent socket available to the control service |
 | `/etc/letsencrypt/live/vps-manager-ip` | IP certificate and private key |
+| `/var/lib/vps-manager-apps/<slug>/releases` | Deployed static application bundles; `<slug>/current` selects the live release |
 
 The control service runs as `vpsmanager`; the agent runs as `vpsagent`. Both use protected Unix sockets. The initial agent is unprivileged, independently authenticated and exposes only `server.status`; Docker, shell and filesystem mutations need their own constrained implementation.
 
@@ -113,20 +114,41 @@ After onboarding, the setup API should report `state: ready`. The renewal timer 
 
 Next verification should include sign-out/sign-in and a planned service restart/reboot followed by sign-in. Record these results separately; reaching the homepage does not establish them. Diagnostics are available with `systemctl status` and `journalctl` for `vps-manager.service` and `vps-manager-agent.service`.
 
-A protected, consistent backup must include the SQLite database and matching vault key, agent key, configuration and certificate state. Release files alone are not a state backup. Automated backups, tested restores and account recovery are next-stage work.
+## Backups and application deployment
+
+The control database and its matching vault key are the private state. Alpha.5 provides operator commands:
+
+```sh
+vps-manager backup create --output /root/control-state.vpsbak --passphrase-file /root/backup.passphrase
+vps-manager backup verify /root/control-state.vpsbak --passphrase-file /root/backup.passphrase
+vps-manager backup restore /root/control-state.vpsbak --into /var/lib/vps-manager-restored --passphrase-file /root/backup.passphrase
+vps-manager backup activate --from /var/lib/vps-manager-restored
+systemctl restart vps-manager.service vps-manager-agent.service
+```
+
+The package is AES-256-GCM sealed with a scrypt-derived key and contains a consistent SQLite snapshot (`VACUUM INTO` from a read-only connection), the matching vault key and the instance configuration. Wrong passphrases and tampered packages fail closed. Restore goes into an empty, isolated directory; activation moves the previous live state to a timestamped sibling instead of deleting it and fixes ownership. Keep an off-host copy of both the package and the passphrase; neither can be reconstructed on the server.
+
+Static application deployment (alpha.5): a bundle is a folder with `index.html`; nginx serves it at `https://<server-ip>/apps/<slug>/` straight from `/var/lib/vps-manager-apps`. Deploy from the dashboard's Deployments page or from the terminal:
+
+```sh
+vps-manager app deploy --dir /srv/my-site --name my-site
+vps-manager app list
+```
+
+Bundles are limited to 8 MB and 400 files, reject traversal/hidden paths, and keep every release as history with an atomic `current` symlink swap. Running applications with processes and databases remain preview work.
 
 ## Resolved installation issues
 
 - **Alpha.1 rejected Ubuntu 26.04:** its OS allowlist covered only earlier profiles. Alpha.2 added 26.04/point-release acceptance with tests that retain rejection of unreviewed releases.
 - **Alpha.2 reached HTTPS but returned 502:** the main-module comparison used the `current` symlink path while Node resolved the module URL to its physical release. Both services exited without starting. Alpha.3 resolves both paths and adds startup/import regression tests. The user then confirmed successful onboarding.
 
-Use the alpha.3 bootstrap for this installation. Already-created certificates and configuration are retained during the correction; no state reset was performed.
+Use the alpha.5 bootstrap for this installation. Already-created certificates and configuration are retained during the correction; no state reset was performed.
 
 ## Live and preview boundaries
 
-Live: trusted IP HTTPS, claim exchange, first administrator, server-side authentication/session handling, IP onboarding and dashboard-address preferences. The vault foundation and authenticated status-agent endpoint are implemented; this installation confirmation does not establish a successful restore, a live agent-status response or an unattended renewal.
+Live: trusted IP HTTPS, claim exchange, first administrator, server-side authentication/session handling, IP onboarding and dashboard-address preferences. Alpha.5 adds the visible account sign-out (profile → Account → Sign out), the `vps-manager health` operator command, encrypted backup/verify/restore with activation guards, and static application deployment under `/apps/`. The authenticated status-agent endpoint is implemented; successful restore and unattended renewal still await host observation.
 
-The other workspace tools remain explicitly labelled previews: application deployment, databases, application DNS/SSL, mail, cron execution, server filesystem access, terminal and AI integrations are not connected. Browser-local ZIP/file/editing and RSA operations continue to work without executing uploaded project code. Custom dashboard-domain activation, MFA and account recovery are not available yet.
+The other workspace tools remain explicitly labelled previews: databases, application DNS/SSL, mail, cron execution, server filesystem access, terminal and AI integrations are not connected. Static-bundle deployment to `/apps/<slug>/` is live; Git-based and process-based application deployment is still preview. Browser-local ZIP/file/editing and RSA operations continue to work without executing uploaded project code. Custom dashboard-domain activation, MFA and account recovery are not available yet.
 
 ## Development
 
@@ -140,4 +162,4 @@ npm run package:release
 
 Default `dev`/`build` retain the approved demo; `build:server` enables the real auth gate and settings. The Node control service serves the static build and API without a Svelte SSR process. Runtime dependencies are Node built-ins, including SQLite and Argon2.
 
-Alpha.3 passed all 11 server/installer tests, including symlink entrypoints, API security/persistence, encrypted storage and agent replay protection. Native Svelte tests previously exercised the real account/address/login forms through the API. Agent-protocol tests use loopback because this workspace prohibits Unix-socket binds. Full device/browser layout QA and the minimum-resource benchmark remain outstanding.
+Alpha.3 passed all 11 server/installer tests, including symlink entrypoints, API security/persistence, encrypted storage and agent replay protection. Alpha.5 extends the suite to 20 server tests: control-service restart persistence, the operator health command, encrypted backup/verify/restore with tamper rejection, and bundle install/listing through the control API. Native Svelte tests exercise the real account/address/login forms, the visible account sign-out and a real folder deployment through the API. Agent-protocol tests use loopback because this workspace prohibits Unix-socket binds. Full device/browser layout QA and the minimum-resource benchmark remain outstanding.

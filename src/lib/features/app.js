@@ -306,6 +306,7 @@ import V303 from '$lib/components/app/Fragment3.svelte';
 import V304 from '$lib/components/app/Fragment4.svelte';
 import V305 from '$lib/components/app/Fragment5.svelte';
 import V306 from '$lib/components/app/Fragment6.svelte';
+import VAccountSession from '$lib/components/app/AccountSession.svelte';
 export function initialize(consoleBindings,host={}){
 const location=host.location;
 const paths = {
@@ -2741,9 +2742,24 @@ async function action(name, button) {
       save();
       applyShellPreferences();
       break;
-    case 'profile':
+    case 'profile': {
+      const liveSession = consoleBindings.PlatformConfig?.liveSession;
+      if (liveSession) {
+        const liveName = liveSession.ownerName || 'Administrator';
+        const liveInitials = String(liveName).trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase() || 'SA';
+        setModal('Account', 'Signed in to ' + (liveSession.serverName || 'your server'), __view(VAccountSession, [e(liveName), e(liveSession.email || ''), ic('info'), e(liveInitials)]), __join([btn('Sign out', 'live-sign-out', 'user', 'danger'), btn('Done', 'close-modal', '', 'primary')], ' '));
+        break;
+      }
       setModal('Your workspace', 'Personal account · Demo profile', __view(V293, [e(state.onboarding?.ownerName || 'Server admin'), e(state.workspace.name), ic('info')]), btn('Done', 'close-modal', '', 'primary'));
       break;
+    }
+    case 'live-sign-out': {
+      const signOut = consoleBindings.PlatformConfig?.liveSession?.signOut;
+      closeModal();
+      if (signOut) signOut();
+      else toast('Sign-out is unavailable in this session.', 'error');
+      break;
+    }
     case 'search':
       openSearch();
       break;

@@ -8,3 +8,4 @@ export {mount,flushSync,unmount,AppShell,HarnessPage,createDemoRuntime};
 export {default as DatabaseTool} from '$lib/components/DatabaseTool.svelte';
 
 export {default as ServerGate} from '$lib/live/ServerGate.svelte';
+export {default as LiveDeployments} from '$lib/live/Deployments.svelte';

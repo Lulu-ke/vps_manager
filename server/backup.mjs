@@ -1,0 +1,136 @@
+import {createCipheriv,createDecipheriv,createHash,randomBytes,scryptSync} from 'node:crypto';
+import {DatabaseSync} from 'node:sqlite';
+import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,chmodSync,writeFileSync,statSync} from 'node:fs';
+import {join,resolve} from 'node:path';
+
+const MAGIC='VPSMANAGER-BACKUP-1\n';
+const KDF={N:1<<15,r:8,p:1,keyLength:32};
+const FILES=['control.sqlite','vault.key','config.json'];
+function derive(passphrase,salt){return scryptSync(passphrase,salt,KDF.keyLength,{N:KDF.N,r:KDF.r,p:KDF.p,maxmem:96*1024*1024});}
+function digest(value){return createHash('sha256').update(value).digest('hex');}
+export function assertPassphrase(passphrase){if(typeof passphrase!=='string'||passphrase.length<12)throw new Error('Provide a backup passphrase of at least 12 characters. It cannot be recovered.');}
+/** Consistent point-in-time SQLite copy via VACUUM INTO; never writes to the live database. */
+export function snapshotDatabase(dataDirectory,snapshotPath){
+ const source=new DatabaseSync(join(dataDirectory,'control.sqlite'),{readOnly:true});
+ try{source.exec(`VACUUM INTO '${snapshotPath.replace(/'/g,"''")}'`);}finally{source.close();}
+ chmodSync(snapshotPath,0o600);
+}
+function seal(files,passphrase,created){
+ const salt=randomBytes(16),iv=randomBytes(12);
+ const key=derive(passphrase,salt);
+ const encoded={};for(const [name,content] of Object.entries(files))encoded[name]=content.toString('base64');
+ const plaintext=Buffer.from(JSON.stringify({created,files:encoded}),'utf8');
+ const cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(MAGIC,'utf8'));
+ const ciphertext=Buffer.concat([cipher.update(plaintext),cipher.final()]);
+ const header={v:1,kdf:{salt:salt.toString('base64'),N:KDF.N,r:KDF.r,p:KDF.p},iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),created};
+ return Buffer.concat([Buffer.from(MAGIC,'utf8'),Buffer.from(JSON.stringify(header)+'\n','utf8'),ciphertext]);
+}
+function openPackage(packagePath,passphrase){
+ const raw=readFileSync(packagePath);
+ if(!raw.subarray(0,MAGIC.length).equals(Buffer.from(MAGIC,'utf8')))throw new Error('This file is not a vps-manager backup package.');
+ const newline=raw.indexOf(0x0a,MAGIC.length);
+ let header;try{header=JSON.parse(raw.subarray(MAGIC.length,newline).toString('utf8'));}catch{throw new Error('Backup header is unreadable.');}
+ if(header.v!==1)throw new Error('Unsupported backup version: '+(header.v??'unknown')+'.');
+ let plaintext;
+ try{
+  const key=derive(passphrase,Buffer.from(header.kdf.salt,'base64'));
+  const decipher=createDecipheriv('aes-256-gcm',key,Buffer.from(header.iv,'base64'));
+  decipher.setAAD(Buffer.from(MAGIC,'utf8'));
+  decipher.setAuthTag(Buffer.from(header.tag,'base64'));
+  plaintext=Buffer.concat([decipher.update(raw.subarray(newline+1)),decipher.final()]);
+ }catch{throw new Error('Backup verification failed: the passphrase is wrong or the package is corrupted.');}
+ const payload=JSON.parse(plaintext.toString('utf8'));
+ if(!payload||typeof payload.files!=='object'||Array.isArray(payload.files))throw new Error('Backup payload is malformed.');
+ return {header,payload};
+}
+function readEntries(dataDirectory,{configPath}={}){
+ const work=mkdtempSync('/tmp/vps-manager-snapshot-');
+ try{
+  const files={};
+  snapshotDatabase(dataDirectory,join(work,'control.sqlite'));
+  files['control.sqlite']=readFileSync(join(work,'control.sqlite'));
+  const vaultKey=join(dataDirectory,'vault.key');
+  if(!existsSync(vaultKey))throw new Error('Missing vault key. Restore the matching key from backup before creating a backup.');
+  files['vault.key']=readFileSync(vaultKey);
+  const config=configPath||'/etc/vps-manager/config.json';
+  if(existsSync(config))files['config.json']=readFileSync(config);
+  for(const name of FILES)if(files[name]===undefined)delete files[name];
+  return files;
+ }finally{rmSync(work,{recursive:true,force:true});}
+}
+function inspectRestored(directory){
+ const db=new DatabaseSync(join(directory,'control.sqlite'),{readOnly:true});
+ try{
+  const check=db.prepare('PRAGMA quick_check').get();
+  if(!check||check.quick_check!=='ok')throw new Error('Restored database failed its integrity check.');
+  return {owner:db.prepare('SELECT COUNT(*) AS n FROM owners').get().n>0,ready:!!db.prepare('SELECT ready FROM settings WHERE id=1').get()?.ready,
+   sessions:db.prepare('SELECT kind, COUNT(*) AS n FROM sessions GROUP BY kind').all().reduce((map,row)=>(map[row.kind]=row.n,map),{})};
+ }finally{db.close();}
+}
+/**
+ * Create an encrypted, self-verifying backup: consistent SQLite snapshot,
+ * matching vault key and instance configuration, sealed with AES-256-GCM.
+ */
+export function createBackup({dataDirectory,configPath,output,passphrase,now=Date.now}={}){
+ assertPassphrase(passphrase);
+ if(!existsSync(join(dataDirectory,'control.sqlite')))throw new Error('No control database at '+dataDirectory+'; nothing to back up.');
+ const created=new Date(now()).toISOString();
+ const files=readEntries(dataDirectory,{configPath});
+ const manifest=Object.keys(files).sort().map(name=>({name,sha256:digest(files[name]),size:files[name].length}));
+ const sealed=seal(files,passphrase,created);
+ mkdirSync(resolve(output,'..'),{recursive:true});
+ const staged=output+'.partial';
+ writeFileSync(staged,sealed,{mode:0o600});
+ renameSync(staged,output);
+ return {output,created,size:sealed.length,entries:manifest};
+}
+/** Decrypt, authenticate and inspect a package; reports facts only, never secrets. */
+export function verifyBackup({packagePath,passphrase,workDirectory}={}){
+ assertPassphrase(passphrase);
+ const {header,payload}=openPackage(packagePath,passphrase);
+ for(const entry of payload.manifest||[]){
+  if(!payload.files[entry.name])throw new Error('Backup is missing entry '+entry.name+'.');
+  const actual=digest(Buffer.from(payload.files[entry.name],'base64'));
+  if(actual!==entry.sha256)throw new Error('Entry '+entry.name+' does not match its recorded digest.');
+ }
+ const work=workDirectory||mkdtempSync('/tmp/vps-manager-verify-');
+ try{
+  for(const entry of Object.keys(payload.files)){const target=join(work,entry);writeFileSync(target,Buffer.from(payload.files[entry],'base64'),{mode:0o600});chmodSync(target,0o600);}
+  const state=inspectRestored(work);
+  return {created:header.created,entries:(payload.manifest||[]).map(entry=>entry.name),size:statSync(packagePath).size,...state};
+ }finally{rmSync(work,{recursive:true,force:true});}
+}
+/** Restore into a fresh, isolated directory. Never touches the live data directory. */
+export function restoreBackup({packagePath,passphrase,targetDirectory}={}){
+ assertPassphrase(passphrase);
+ const target=resolve(targetDirectory);
+ const live=resolve('/var/lib/vps-manager');
+ if(target===live)throw new Error('Refusing to restore directly over the live data directory. Restore into an empty directory and use "backup activate".');
+ if(existsSync(target)&&(statSync(target).isDirectory()?readdirSync(target).length:1))throw new Error('Restore target already exists and is not empty: '+target);
+ const {header,payload}=openPackage(packagePath,passphrase);
+ for(const entry of payload.manifest||[]){
+  const actual=digest(Buffer.from(payload.files[entry.name],'base64'));
+  if(actual!==entry.sha256)throw new Error('Entry '+entry.name+' does not match its recorded digest.');
+ }
+ for(const entry of payload.manifest||[]){
+  if(!FILES.includes(entry.name))throw new Error('Refusing to restore unexpected entry '+entry.name+'.');
+ }
+ mkdirSync(target,{recursive:true,mode:0o700});chmodSync(target,0o700);
+ try{
+  for(const entry of Object.keys(payload.files)){const fileTarget=join(target,entry);writeFileSync(fileTarget,Buffer.from(payload.files[entry],'base64'),{mode:0o600});chmodSync(fileTarget,0o600);}
+  const state=inspectRestored(target);
+  if(!state.owner)throw new Error('Restored snapshot contains no administrator; refusing to activate an unusable state.');
+  return {target,created:header.created,...state};
+ }catch(error){rmSync(target,{recursive:true,force:true});throw error;}
+}
+/** Swap an isolated restored directory into the live location, preserving the previous state. */
+export function activateRestored({restoredDirectory,liveDirectory='/var/lib/vps-manager',now=Date.now}={}){
+ const restored=resolve(restoredDirectory),live=resolve(liveDirectory);
+ if(restored===live)throw new Error('Restored directory is already the live directory.');
+ if(!existsSync(join(restored,'control.sqlite'))||!existsSync(join(restored,'vault.key')))throw new Error('Restored directory is incomplete; activate refused.');
+ let previous=null;
+ if(existsSync(live)){previous=live+'.previous-'+new Date(now()).toISOString().replace(/[:.]/g,'-');renameSync(live,previous);}
+ renameSync(restored,live);
+ chmodSync(live,0o700);
+ return {activated:true,live,previous};
+}

@@ -10,6 +10,7 @@ Updated 28 November 2026. Start with `HANDOFF.md` and `docs/SERVER_SETUP.md`.
 - [x] Setup/authentication, session rotation, origin/CSRF, vault and agent protocol automated tests pass at alpha.3.
 - [x] Installation runbook and handoff committed in `256db28`.
 - [x] Alpha.4 released with the operator health command and the automated restart-persistence test.
+- [x] Alpha.5 released with the visible account sign-out, encrypted backup/verify/restore and static application deployment (`/apps/`).
 
 ## 1. Verification
 
@@ -23,10 +24,10 @@ Direct SSH works from the build workspace since the user supplied credentials on
 
 ## 2. Backups and restore
 
-- [ ] Consistent SQLite snapshot with the matching vault key and instance configuration.
-- [ ] Encrypt backup packages and reject tampered/wrong-password input.
-- [ ] Restore into an isolated directory and test owner, settings and vault contents.
-- [ ] Operator create/verify/restore commands, with live state protected from accidental replacement.
+- [x] Consistent SQLite snapshot with the matching vault key and instance configuration. (`server/backup.mjs`: `VACUUM INTO` from a read-only connection; committed WAL content is included; `tests/server/backup.test.mjs` proves a secret written through an open store survives the roundtrip.)
+- [x] Encrypt backup packages and reject tampered/wrong-password input. (AES-256-GCM, scrypt-derived key, AAD-bound header; wrong passphrase and a flipped byte both fail closed.)
+- [x] Restore into an isolated directory and test owner, settings and vault contents. (Restore refuses the live directory and non-empty targets, verifies `quick_check`, owner and vault roundtrip.)
+- [x] Operator create/verify/restore commands, with live state protected from accidental replacement. (`vps-manager backup create|verify|restore|activate`; activation preserves the previous live state as a timestamped sibling and fixes ownership.)
 - [ ] Backup/restore performed on the VPS; off-host copy confirmed by operator.
 
 ## 3. Account recovery, optional MFA, dashboard domains

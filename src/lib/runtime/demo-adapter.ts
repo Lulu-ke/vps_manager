@@ -27,7 +27,7 @@ import {initialize as assistant} from '$lib/features/floating-assistant.js';
 import {initialize as application} from '$lib/features/app.js';
 
 /** Browser-only reference adapter. Infrastructure integrations remain explicit mock operations. */
-export function createDemoRuntime(options:{serverContext?:{owner:{name:string;email:string}|null;serverIP:string;name:string}}={}){
+export function createDemoRuntime(options:{serverContext?:{owner:{name:string;email:string}|null;serverIP:string;name:string;signOut?:()=>void}}={}){
  const platform:any={},listeners=new Set<{target:EventTarget;name:string;callback:EventListener;options:any}>(),painted=new Map<Element,any>(),inserted:{anchor:Comment;component:any;parent:Element}[]=[];
  let controller:ConsoleController|null=null,disposed=false,currentView:unknown=null,claim:string|null=null;
  const initial=(globalThis as any)[Symbol.for('console.claim')];if(typeof initial==='string')claim=initial;delete (globalThis as any)[Symbol.for('console.claim')];
@@ -61,7 +61,7 @@ export function createDemoRuntime(options:{serverContext?:{owner:{name:string;em
   databaseIdFrom(extra:string){return attrs(extra)['data-id']||'';},
   openDatabaseTool(id:string){window.open(routeHref('#database-tools/'+encodeURIComponent(id)),'_blank','noopener,noreferrer');}
  };
- for(const initialize of [config,zip,sample,content,files,database,domains,platformModel,projects,code,editor,explorer,credentials,operations,installationModel,installationUI,help,surfaces,ssh,workflows,assistant]){initialize(platform,host);if(initialize===config&&options.serverContext)platform.PlatformConfig=Object.freeze({...platform.PlatformConfig,name:options.serverContext.name,storageKey:'vps-manager-preview-v1@'+options.serverContext.serverIP,contentDatabase:'vps-manager-preview-content',setupServerIP:options.serverContext.serverIP});}
+ for(const initialize of [config,zip,sample,content,files,database,domains,platformModel,projects,code,editor,explorer,credentials,operations,installationModel,installationUI,help,surfaces,ssh,workflows,assistant]){initialize(platform,host);if(initialize===config&&options.serverContext)platform.PlatformConfig=Object.freeze({...platform.PlatformConfig,name:options.serverContext.name,storageKey:'vps-manager-preview-v1@'+options.serverContext.serverIP,contentDatabase:'vps-manager-preview-content',setupServerIP:options.serverContext.serverIP,liveSession:{ownerName:options.serverContext.owner?.name||'Administrator',email:options.serverContext.owner?.email||'',serverName:options.serverContext.name,signOut:options.serverContext.signOut}});}
  controller=application(platform,host) as ConsoleController;
  flush(()=>workspace.update(s=>({...s,controller,ready:true})));
  return {

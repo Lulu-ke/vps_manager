@@ -66,9 +66,10 @@ toolTarget.remove();
 console.log('PASS: both dedicated native database-tool pages render, retain database context and switch sample tables.');
 runtime.dispose();ui.unmount(shell);
 // Exercise the approved native forms against the real control API, with an in-memory cookie jar.
-const {mkdtempSync,mkdirSync,writeFileSync,rmSync}=await import('node:fs');const {resolve,join}=await import('node:path');const http=await import('node:http');const {createControl}=await import('../server/control.mjs');
+const {mkdtempSync,mkdirSync,writeFileSync,existsSync,readFileSync,rmSync}=await import('node:fs');const {resolve,join}=await import('node:path');const http=await import('node:http');const {createControl}=await import('../server/control.mjs');
 mkdirSync(resolve('.vps-manager'),{recursive:true});const liveDirectory=mkdtempSync(resolve('.vps-manager')+'/ui-');mkdirSync(join(liveDirectory,'build'));writeFileSync(join(liveDirectory,'build/index.html'),'<html>Console</html>');
-const live=createControl({serverIP:'95.211.164.33',dataDirectory:join(liveDirectory,'data'),staticDirectory:join(liveDirectory,'build')});await new Promise(resolve=>live.server.listen(0,'127.0.0.1',resolve));
+mkdirSync(join(liveDirectory,'apps'));
+const live=createControl({serverIP:'95.211.164.33',dataDirectory:join(liveDirectory,'data'),staticDirectory:join(liveDirectory,'build'),appsDirectory:join(liveDirectory,'apps')});await new Promise(resolve=>live.server.listen(0,'127.0.0.1',resolve));
 let cookie='',lastCSRF='',liveReady=null;const originalFetch=globalThis.fetch;
 globalThis.fetch=async(path,options={})=>new Promise((resolve,reject)=>{const request=http.request({hostname:'127.0.0.1',port:live.server.address().port,path,method:options.method||'GET',headers:{...options.headers,host:'95.211.164.33',origin:'https://95.211.164.33','x-forwarded-proto':'https',...(cookie?{cookie}:{})}},response=>{let text='';response.on('data',value=>text+=value);response.on('end',()=>{if(response.headers['set-cookie'])cookie=response.headers['set-cookie'][0].split(';')[0];const data=JSON.parse(text);if(data.csrfToken)lastCSRF=data.csrfToken;resolve({ok:response.statusCode<400,status:response.statusCode,json:async()=>data});});});request.on('error',reject);request.end(options.body);});
 function bindForm(form,values){for(const [name,value]of Object.entries(values)){const input=form.querySelector('[name="'+name+'"]');assert.ok(input,name);input.value=value;input.dispatchEvent(new window.Event('input',{bubbles:true}));}ui.flushSync();}
@@ -78,7 +79,34 @@ try{
  const ownerForm=document.querySelector('#server-owner-form');bindForm(ownerForm,{name:'Live native owner',email:'live@example.org',password:'Native-live-password-123!',confirmation:'Native-live-password-123!'});await submitNative(ownerForm);await settle(()=>document.querySelector('#server-address-form'),'Live owner creation did not reach address selection.');await submitNative(document.querySelector('#server-address-form'));await settle(()=>liveReady?.authenticated&&liveReady?.ready,'Live onboarding did not complete.');assert.equal(live.store.owner().email,'live@example.org');assert.equal((await globalThis.fetch('/api/server/status',{headers:{}})).status,503);assert.ok(!localStorage.getItem('portside-prototype-v1').includes('Native-live-password-123!'));ui.unmount(gate);gate=null;
  await globalThis.fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':lastCSRF},body:'{}'});liveReady=null;
  gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-login-form'),'An owned server must show sign-in after logout.');const login=document.querySelector('#server-login-form');bindForm(login,{email:'live@example.org',password:'Native-live-password-123!'});await submitNative(login);await settle(()=>liveReady?.authenticated&&liveReady?.ready,'Native sign-in did not establish a real owner session.');
- console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, logout and sign-in forms with HttpOnly-session cookie flow.');
+ const shell2=ui.mount(ui.AppShell,{target:document.querySelector('#app')});ui.flushSync();
+ const liveRuntime=ui.createDemoRuntime({serverContext:{owner:{name:'Live native owner',email:'live@example.org'},serverIP:'95.211.164.33',name:'Portside',signOut:async()=>{await globalThis.fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':lastCSRF},body:'{}'});}}});ui.flushSync();
+ // The live deployments panel must deploy a real bundle through the control API.
+ const originalFileReader=globalThis.FileReader;globalThis.FileReader=window.FileReader;
+ const depTarget=document.createElement('div');document.body.append(depTarget);
+ const depPanel=ui.mount(ui.LiveDeployments,{target:depTarget});ui.flushSync();
+ await settle(()=>depTarget.querySelector('#live-deployments'),'Live deployments panel did not render for an authenticated session.');
+ await settle(()=>depTarget.textContent.includes('No applications deployed yet'),'Live deployments listing did not load.');
+ const depInput=depTarget.querySelector('#live-deploy-files');
+ const deployFile=new window.File(['<h1>Deployed from the live panel</h1>'],'index.html',{type:'text/html'});
+ Object.defineProperty(depInput,'files',{value:{0:deployFile,length:1,[Symbol.iterator]:Array.prototype[Symbol.iterator]},configurable:true});
+ depInput.dispatchEvent(new window.Event('change',{bubbles:true}));
+ await settle(()=>depTarget.textContent.includes('ready to deploy'),'Picking files did not stage the bundle.');
+ const depForm=depTarget.querySelector('#live-deploy-form');bindForm(depForm,{slug:'panel-app'});
+ depForm.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));
+ await settle(()=>depTarget.textContent.includes('Deployed 1 file(s)'),'The panel deploy did not complete.');
+ await settle(()=>depTarget.textContent.includes('panel-app')&&depTarget.textContent.includes('open /apps/panel-app/'),'The deployed application did not appear in the listing.');
+ assert.ok(existsSync(join(liveDirectory,'apps','panel-app','current','index.html')),'The deployed bundle must exist on disk.');
+ assert.match(readFileSync(join(liveDirectory,'apps','panel-app','current','index.html'),'utf8'),/Deployed from the live panel/);
+ assert.ok(!depTarget.textContent.includes('[object Object]'));
+ ui.unmount(depPanel);depTarget.remove();globalThis.FileReader=originalFileReader;
+ await liveRuntime.controller.action('profile',{dataset:{}});ui.flushSync();
+ const accountModal=document.querySelector('#modal');assert.ok(accountModal.open,'Live profile control must open the account modal.');assert.match(accountModal.textContent,/Live native owner/);assert.match(accountModal.textContent,/live@example.org/);assert.match(accountModal.textContent,/Sign out/);assert.ok(!accountModal.textContent.includes('Demo profile'),'The live account modal must not show sample profile copy.');
+ await liveRuntime.controller.action('live-sign-out',{dataset:{}});await new Promise(resolve=>nativeTimeout(resolve,0));ui.flushSync();
+ assert.ok(!accountModal.open,'Signing out must close the account modal.');
+ assert.equal((await (await globalThis.fetch('/api/auth/session')).json()).authenticated,false,'The visible sign-out control must revoke the real server session.');
+ liveRuntime.dispose();ui.unmount(shell2);
+ console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, visible account sign-out and sign-in forms with HttpOnly-session cookie flow.');
 }finally{if(gate)ui.unmount(gate);globalThis.fetch=originalFetch;await live.close();rmSync(liveDirectory,{recursive:true,force:true});}
 dom.window.close();globalThis.setTimeout=nativeTimeout;
 console.log('PASS: dialog lifecycle, browser adapter cleanup and component disposal. CSS/device layout is not established by this DOM test.');

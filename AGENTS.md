@@ -1,6 +1,6 @@
 # Working on this console
 
-Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; the user confirmed successful alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on 28 November 2026. Agent status, renewal-timer state, staging dry-run renewal and service-restart persistence were confirmed from SSH the same day; the browser sign-out/sign-in cycle and the actual unattended renewal remain open. Read `docs/SERVER_SETUP.md`.
+Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; the user confirmed successful alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on 28 November 2026. Agent status, renewal-timer state, staging dry-run renewal and service-restart persistence were confirmed from SSH the same day; the user confirmed sign-in works, and the visible profile sign-out revokes the real session (tested against the API). Alpha.5 adds encrypted operator backups and static application deployment under `/apps/`; the actual unattended renewal remains open. Read `docs/SERVER_SETUP.md`.
 
 ## Run and verify
 
@@ -18,7 +18,7 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 - The deployment preview/details stay 50/50 on wide panels and stack on narrow panels.
 - A selected mailbox has a focused settings view; the domain Email page owns the mailbox directory and delivery setup.
 - Setup: claim → admin account → IP or custom dashboard domain → dashboard. MFA is optional in Security. Dashboard domain remains editable in Server settings.
-- Preserve GitHub/ZIP/folder deployment, multi-language evidence, central runtime/deployment logs, protected file bytes/editor conflicts, database grants, DNS/SSL, schedules and domain email.
+- Preserve GitHub/ZIP/folder deployment, multi-language evidence, central runtime/deployment logs, protected file bytes/editor conflicts, database grants, DNS/SSL, schedules and domain email. The Deployments page hosts the live static-bundle panel; it renders only for an authenticated ready session so demo parity is unaffected.
 - phpMyAdmin and pgAdmin open normal new-tab links with noopener/noreferrer. They remain labelled previews until actual services are connected.
 - Preserve same-origin browser state and file storage. Keep legacy deep links working alongside canonical SvelteKit hash routes.
 
@@ -27,7 +27,7 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 - Browser flags, claims, account plans and demo API tokens are never production authentication.
 - User logs confirm package/runtime installation, IP certificate issuance and enabled service units; the user confirmed a real administrator was created and IP onboarding reached the homepage. Preserve that owner/configuration and distinguish the remaining host checks from completed onboarding.
 - Never commit credentials, raw claims, passwords, SSH private material or live environment values. SSH private exports are encrypted and held in memory only.
-- Production browser operations call an authenticated control API. Privileged Docker/filesystem/SSH/terminal work belongs to an independently authenticated constrained agent.
+- Production browser operations call an authenticated control API. Privileged Docker/filesystem/SSH/terminal work belongs to an independently authenticated constrained agent. Static bundle deployment stays inside the control service's own sandbox (`/var/lib/vps-manager-apps`), validates paths, and never touches the private data directory.
 - Follow `docs/INSTALLATION_FLOW.md`, `docs/SVELTE_MIGRATION.md` and `contracts/setup.openapi.json`; the initial setup/auth endpoints are implemented; individual future capabilities remain pending.
 - Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Since 28 November 2026 the workspace holds user-supplied SSH access and has verified agent authentication, renewal-timer state, a staging dry-run renewal and service-restart persistence on the host (fingerprint checked before authentication; see `HANDOFF.md`). Record completed host checks in `HANDOFF.md`.
 

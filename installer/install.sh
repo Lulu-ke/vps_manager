@@ -78,16 +78,21 @@ getent group vpsmanager >/dev/null || groupadd --system vpsmanager
 id vpsmanager >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /var/lib/vps-manager --shell /usr/sbin/nologin vpsmanager
 id vpsagent >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin vpsagent
 install -d -m 0700 -o vpsmanager -g vpsmanager /var/lib/vps-manager
+install -d -m 2750 -o vpsmanager -g www-data /var/lib/vps-manager-apps
 if [[ ! -f /etc/vps-manager/agent.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/agent.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o640})"; fi
 chown root:vpsmanager /etc/vps-manager/agent.key
 chmod 0640 /etc/vps-manager/agent.key
 python3 - "$server_ip" <<'PY'
 import json,sys,pathlib,os
 p=pathlib.Path('/etc/vps-manager/config.json')
+desired={'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key','appsDirectory':'/var/lib/vps-manager-apps'}
 if p.exists():
  old=json.loads(p.read_text());assert old['serverIP']==sys.argv[1], 'Changing the installed IP needs a separate migration.'
+ if old.get('appsDirectory')!=desired['appsDirectory']:
+  merged={**old,'appsDirectory':desired['appsDirectory']}
+  staged=p.with_suffix('.new');staged.write_text(json.dumps(merged,indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
 else:
- staged=p.with_suffix('.new');staged.write_text(json.dumps({'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key'},indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
+ staged=p.with_suffix('.new');staged.write_text(json.dumps(desired,indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
 PY
 chown root:vpsmanager /etc/vps-manager/config.json
 release_path="/opt/vps-manager/releases/$release_id"
@@ -157,6 +162,18 @@ server {
  access_log off;
  client_max_body_size 16k;
  add_header Strict-Transport-Security "max-age=86400" always;
+ location ^~ /apps/ {
+  alias /var/lib/vps-manager-apps/;
+  index index.html;
+ }
+ location ^~ /api/ {
+  client_max_body_size 32m;
+  proxy_pass http://unix:/run/vps-manager/control.sock;
+  proxy_set_header Host $server_ip;
+  proxy_set_header X-Forwarded-Proto https;
+  proxy_set_header X-Real-IP \$remote_addr;
+  proxy_read_timeout 60s;
+ }
  location / {
   proxy_pass http://unix:/run/vps-manager/control.sock;
   proxy_set_header Host $server_ip;

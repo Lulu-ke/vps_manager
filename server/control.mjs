@@ -7,6 +7,7 @@ import {isDirectExecution} from './entrypoint.mjs';
 import {createHash} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest} from './store.mjs';
 import {agentStatus} from './agent.mjs';
+import {installBundle,listBundles} from './apps.mjs';
 const cookieName='__Host-vps_session';
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.json':'application/json'};
 export const ipOrigin=ip=>`https://${isIP(ip)===6?'['+ip+']':ip}`;
@@ -24,7 +25,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  function setCookie(res,result){res.setHeader('Set-Cookie',`${cookieName}=${result.raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(result.ttl/1000)}`);}
  function send(res,status,value){res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});res.end(JSON.stringify(value));}
  function requireSession(req,kind='owner',csrf=false){const raw=rawCookie(req),current=store.session(raw);if(!current||current.kind!==kind)throw fault(401,'authentication_required','Sign in to continue.');if(csrf&&!equal(req.headers['x-csrf-token'],current.csrfToken))throw fault(403,'invalid_csrf','Refresh this page and try again.');return {raw,...current};}
- async function body(req){if(!(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw fault(415,'json_required','Send a JSON request.');let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>8192)throw fault(413,'request_too_large','The request is too large.');chunks.push(chunk);}try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();return parsed;}catch{throw fault(400,'invalid_json','The request is not valid JSON.');}}
+ async function body(req,limit=8192){if(!(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw fault(415,'json_required','Send a JSON request.');let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw fault(413,'request_too_large','The request is too large.');chunks.push(chunk);}try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();return parsed;}catch{throw fault(400,'invalid_json','The request is not valid JSON.');}}
  async function passwordWork(fn){if(hashing)throw fault(429,'authentication_busy','Another sign-in is being checked. Try again shortly.');hashing=true;try{return await fn();}finally{hashing=false;}}
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',csp);res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
@@ -46,6 +47,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(req.method==='POST'&&path==='/api/setup/finish'){requireSession(req,'owner',true);store.run('UPDATE settings SET ready=1 WHERE id=1');store.audit('setup.completed');return send(res,200,{state:'ready',next:'/overview'});}
     if(req.method==='GET'&&path==='/api/settings/security'){requireSession(req);return send(res,200,{mfaEnabled:false,mfaEnrollmentAvailable:false});}
     if(req.method==='GET'&&path==='/api/server/status'){requireSession(req);try{return send(res,200,await agent());}catch{throw fault(503,'agent_unavailable','The server agent is unavailable. Check its service.');}}
+    if(req.method==='GET'&&path==='/api/deployments'){requireSession(req);if(!config.appsDirectory)throw fault(501,'not_available','Application deployment is not enabled on this server yet.');return send(res,200,listBundles({appsDirectory:config.appsDirectory}));}
+    if(req.method==='POST'&&path==='/api/deployments'){requireSession(req,'owner',true);if(!config.appsDirectory)throw fault(501,'not_available','Application deployment is not enabled on this server yet.');const values=await body(req,18*1024*1024);let result;try{result=installBundle({appsDirectory:config.appsDirectory,slug:values.slug,files:values.files});}catch(error){throw fault(400,'invalid_bundle',error.message);}store.audit('app.deployed');return send(res,201,result);}
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
    if(!['GET','HEAD'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
