@@ -15,11 +15,11 @@ RuntimeDirectoryMode=0750
 UMask=0007
 PrivateTmp=true
 NoNewPrivileges=true
-ProtectHome=true
+ProtectHome=read-only
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
-ReadWritePaths=/var/lib/vps-manager-work /run/vps-manager-workload /etc/nginx /var/lib/nginx /etc/letsencrypt
+ReadWritePaths=/var/lib/vps-manager-work /run/vps-manager-workload /etc/nginx /var/lib/nginx /etc/letsencrypt /home/vpsmanager/.ssh
 MemoryMax=768M
 TasksMax=256
 [Install]

@@ -152,6 +152,7 @@ install -m 0644 "$source_dir/installer/control.service" /etc/systemd/system/vps-
 install -m 0644 "$source_dir/installer/agent.service" /etc/systemd/system/vps-manager-agent.service
 install -m 0644 "$source_dir/installer/workload.service" /etc/systemd/system/vps-manager-workload.service
 install -d -o vpsmanager -g vpsmanager -m 0700 /var/backups/vps-manager
+if [[ ! -d /home/vpsmanager/.ssh ]]; then install -d -o vpsmanager -g vpsmanager -m 0700 /home/vpsmanager/.ssh; fi
 install -m 0644 "$source_dir/installer/renew.service" /etc/systemd/system/vps-manager-renew.service
 install -m 0644 "$source_dir/installer/renew.timer" /etc/systemd/system/vps-manager-renew.timer
 chmod 0755 "$release_path/installer/reload-tls.sh"
