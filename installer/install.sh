@@ -163,7 +163,7 @@ server {
  client_max_body_size 16k;
  add_header Strict-Transport-Security "max-age=86400" always;
  location ~ ^/apps/(?<app_slug>[^/]+)(?<app_path>/.*)?$ {
-  alias /var/lib/vps-manager-apps/$app_slug/current$app_path;
+  alias /var/lib/vps-manager-apps/\$app_slug/current\$app_path;
   index index.html;
  }
  location ^~ /api/ {
