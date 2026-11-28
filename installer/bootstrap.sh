@@ -6,7 +6,7 @@ for command in curl sha256sum python3 bash; do command -v "$command" >/dev/null 
 work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
 archive='vps-manager-0.1.0-alpha.13.tar.gz'
-expected_sha='6327dec1607775d8918094ab4f0858d923dafa6a795e6f28f106e12994917a98'
+expected_sha='d8714358a08f58feb9a7234445710e0795d83f4f6cebfd82a4cebe2a53dd1c65'
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location "https://github.com/Lulu-ke/vps_manager/releases/download/v0.1.0-alpha.13/$archive" -o "$work_dir/$archive"
 printf '%s  %s\n' "$expected_sha" "$work_dir/$archive" | sha256sum -c -
 python3 - "$work_dir/$archive" "$work_dir/unpacked" <<'PYEXTRACT'

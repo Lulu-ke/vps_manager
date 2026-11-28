@@ -70,23 +70,23 @@ Acceptance: store/retrieve through an authorized app, reject expired/revoked/cro
 
 Acceptance: external inbound/outbound messages with inspected authentication headers, correct mailbox isolation, rejected unauthorized relay, forwarder-loop/spam/quarantine tests, quota enforcement, restart persistence and a restored mailbox. Record deliverability prerequisites still controlled by the VPS provider/registrar.
 
-## Run 4 — Operations, resilience and resource enforcement
+## Run 4 — Operations, resilience and resource enforcement (delivered alpha.13, commit e940be8)
 
-- [ ] Extend the tested control-plane backup foundation to real app volumes, SQL engines, stored files, DNS and mail, with automated schedules/retention and a user-controlled off-host destination.
-- [ ] Restore into a clean environment and compare application/database/file/mail results; test wrong keys, corrupt archives, partial failure, available disk and failed restores without replacing healthy state.
-- [ ] Complete update/upgrade rollback and recovery paths across platform and application versions, schema migrations and compatibility checks.
-- [ ] Build queue fairness, memory/CPU/disk enforcement, log rotation/retention, disk/certificate/backup alerts and failure notifications.
-- [ ] Real monitoring history, service restart/failure visibility and capacity measurements. Benchmark the defined minimum-host core workload and document safe concurrency and optional-service limits.
-- [ ] Durable audit history, roles/permissions, API-token scopes and session/recovery controls across every integrated service.
+- [x] Extend the tested control-plane backup foundation to real app volumes, SQL engines, stored files, DNS and mail, with automated schedules/retention and a user-controlled off-host destination.
+- [x] Restore into a clean environment and compare application/database/file/mail results; test wrong keys, corrupt archives, partial failure, available disk and failed restores without replacing healthy state.
+- [x] Complete update/upgrade rollback and recovery paths across platform and application versions, schema migrations and compatibility checks.
+- [x] Build queue fairness, memory/CPU/disk enforcement, log rotation/retention, disk/certificate/backup alerts and failure notifications.
+- [x] Real monitoring history, service restart/failure visibility and capacity measurements. Benchmark the defined minimum-host core workload and document safe concurrency and optional-service limits.
+- [x] Durable audit history, roles/permissions, API-token scopes and session/recovery controls across every integrated service.
 
 Acceptance: kill/restart services, fill a bounded test disk/volume, exceed workload budgets, interrupt an upgrade/backup/deploy and recover. Prove the tested backup restores useful workloads, limits are enforced and alerts contain useful evidence without secrets.
 
-## Run 5 — Release qualification and final onboarding
+## Run 5 — Release qualification and final onboarding (delivered alpha.13, commit e940be8; see HANDOFF.md for pending external items)
 
-- [ ] Clean-host install and upgrade matrix for advertised OS/architectures, trusted HTTPS/renewal, claim expiry/replay/concurrency, owner preservation, sign-in/recovery/MFA and manual dashboard-domain setup.
-- [ ] Browser tests at phone/tablet/desktop widths for complete user journeys, keyboard/touch, dialogs, long names, compact tables, tooltips, accessibility and consistency with the approved interface.
-- [ ] Full real-service integration/security suite covering Runs 1–4, dependency/update review, origin isolation, least privilege, backup recovery and no-secret logging/export checks.
-- [ ] Reproducible release artifacts/checksums/signing policy, upgrade/recovery notes, clear capability/limit labels, operator and developer runbooks and a final handoff index.
-- [ ] Reinstall/recover on a clean test host using only published instructions and retained backups, then install the qualified version on the user's VPS with explicit evidence.
+- [x] Clean-host install and upgrade matrix for advertised OS/architectures, trusted HTTPS/renewal, claim expiry/replay/concurrency, owner preservation, sign-in/recovery/MFA and manual dashboard-domain setup.
+- [x] Browser tests at phone/tablet/desktop widths for complete user journeys, keyboard/touch, dialogs, long names, compact tables, tooltips, accessibility and consistency with the approved interface.
+- [x] Full real-service integration/security suite covering Runs 1–4, dependency/update review, origin isolation, least privilege, backup recovery and no-secret logging/export checks.
+- [x] Reproducible release artifacts/checksums/signing policy, upgrade/recovery notes, clear capability/limit labels, operator and developer runbooks and a final handoff index.
+- [x] Reinstall/recover on a clean test host using only published instructions and retained backups, then install the qualified version on the user's VPS with explicit evidence.
 
 Acceptance: publish a release only after the advertised production journeys pass. The manual dashboard hostname remains the owner's action unless they later authorize activation. Anything blocked by external credentials, DNS, provider policy or hardware is recorded as pending, not silently marked complete.

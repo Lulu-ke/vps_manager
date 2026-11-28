@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,json,tarfile,shutil,sys
 root=Path(__file__).resolve().parent.parent
-version='0.1.0-alpha.12'
+version='0.1.0-alpha.13'
 staging=root/'release'/version
 if staging.exists():shutil.rmtree(staging)
 staging.mkdir(parents=True)
@@ -17,9 +17,19 @@ assert any('Passwords are hashed on your VPS.' in p.read_text() for p in (stagin
 files={p.relative_to(staging).as_posix():hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(staging.rglob('*')) if p.is_file()}
 (staging/'release.json').write_text(json.dumps({'version':version,'mode':'server','minPlatform':'0.1.0-alpha.9','files':files},indent=2)+'\n')
 archive=root/'release'/f'vps-manager-{version}.tar.gz'
-with tarfile.open(archive,'w:gz')as tar:
+# Reproducible archive: fixed mtimes, no owner metadata, gzip header without a timestamp.
+import gzip,io
+raw=io.BytesIO()
+with tarfile.open(fileobj=raw,mode='w')as tar:
  for path in sorted(staging.rglob('*')):
-  if path.is_file():tar.add(path,arcname=path.relative_to(staging).as_posix(),recursive=False)
+  if not path.is_file():continue
+  info=tarfile.TarInfo(path.relative_to(staging).as_posix())
+  data=path.read_bytes()
+  info.size=len(data);info.mtime=0;info.mode=0o755 if path.suffix=='.sh' else 0o644;info.uid=0;info.gid=0;info.uname='';info.gname=''
+  tar.addfile(info,io.BytesIO(data))
+raw.seek(0)
+with open(archive,'wb')as out:
+ with gzip.GzipFile(fileobj=out,mode='wb',mtime=0)as gz:gz.write(raw.getvalue())
 sha=hashlib.sha256(archive.read_bytes()).hexdigest()
 (archive.parent/'SHA256SUMS').write_text(sha+'  '+archive.name+'\n')
 print(json.dumps({'archive':str(archive),'sha256':sha,'version':version,'files':len(files)}))

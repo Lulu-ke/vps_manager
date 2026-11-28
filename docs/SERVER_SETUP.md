@@ -52,7 +52,7 @@ Replace the IP for another server. To run preflight only, add `--check` to the s
 The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.13) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
 
 ```text
-6327dec1607775d8918094ab4f0858d923dafa6a795e6f28f106e12994917a98
+d8714358a08f58feb9a7234445710e0795d83f4f6cebfd82a4cebe2a53dd1c65
 ```
 
 Releases are checksum-verified; a separate release-signing system is not implemented. Previous release assets stay unchanged.
