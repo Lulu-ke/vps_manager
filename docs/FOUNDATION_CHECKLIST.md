@@ -51,7 +51,14 @@ Reserved dashboard hostname: `server.billucsolutions.co.ke`. Owner instruction: 
 
 ## Five-run completion plan
 
-`FIVE_RUN_DELIVERY_PLAN.md` is the owner-requested plan for the remaining platform. Monitoring and recovery/optional MFA are implemented/tested for alpha.9; host installation is pending. Continue with Run 1 after upgrade verification. Do not redo the completed alpha.8 backup and first-app work.
+`FIVE_RUN_DELIVERY_PLAN.md` is the owner-requested plan for the remaining platform. Monitoring and recovery/optional MFA are implemented/tested for alpha.9; alpha.9 was installed and verified on the VPS on 2026-11-28 (see section 3). Do not redo the completed alpha.8 backup and first-app work.
+
+### Run 1 progress (2026-11-28, commits 3c86c87…current)
+
+- [x] Workload engine core (`c257195`): constrained privileged workload agent (separate HMAC key, local socket, fixed operations, argument arrays, no shell from requests), durable SQLite registry (applications/revisions/builds/encrypted env/volumes), serialized durable build queue, argument-array recipes for static/node/next/python with directory detection, per-app HTTPS origins on dedicated ports (8100+) with Cookie/Authorization stripping at the proxy so app origins cannot reach the owner's dashboard session. Real-process tests: static origin config, node build→health→served bytes with env flow, failed build keeps the prior release live, redeploy/rollback restores prior release bytes.
+- [x] Live Applications UI + ZIP/folder sources (`1e85638`): registry-driven panel (deploy by ZIP via the prototype's own reader or project folder, framework select, encrypted env, volumes, lifecycle, rollback, redacted build logs); parity harness deploys a real Node.js bundle from the live UI through the API and workload and asserts served bytes on the app port; python recipe covered by a real process test.
+- [x] GitHub integration code (`github.test.mjs` slice): encrypted at-rest tokens, per-app webhook secrets (shown once), HMAC SHA-256 signature verification, event/branch filtering, delivery dedupe, auto-deploy queue entry, workload `build.github` (fetch → real tar extraction → detect → build → health → atomic promote). **The integration test is marked skip: it is red at the initial fixture wait and must be diagnosed before Run 1 closes.**
+- [ ] Remaining Run 1 scope: fix and un-skip the GitHub test; File manager real server operations; MySQL/PostgreSQL provisioning + phpMyAdmin/pgAdmin; application domains/HTTPS; installer workload service unit + key + work directory; release alpha.10; full acceptance matrix (failed health check, duplicate webhook, extraction attack, secret redaction, rollback persistence, grant denials); live DNS/HTTPS verification needs an owner-supplied application hostname (external prerequisite, record as pending).
 
 ## Checkpoint discipline
 

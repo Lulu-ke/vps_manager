@@ -1,4 +1,6 @@
 import {digest} from './store.mjs';
+import {existsSync,readFileSync,readdirSync} from 'node:fs';
+import {join} from 'node:path';
 const LIMITS={files:600,totalBytes:48*1024*1024,fileBytes:12*1024*1024};
 export const FRAMEWORKS=['static','node','next','python','php','docker'];
 /** Validate an uploaded source set and detect its layout without executing anything. */
@@ -32,6 +34,20 @@ function safeJson(buffer){try{return buffer.toString('utf8');}catch{throw new Er
  * and start commands run later as the dedicated non-root application user, in
  * the application sandbox — never inside the control process.
  */
+/** Detect a layout from an extracted directory on disk (no execution). */
+export function detectFromDirectory(directory){
+ const names=new Set();
+ try{for(const entry of readdirSync(directory,{withFileTypes:true}))if(entry.isFile())names.add(entry.name);}catch{}
+ let packageJson=null;
+ if(names.has('package.json')){try{packageJson=JSON.parse(readFileSync(join(directory,'package.json'),'utf8'));}catch{packageJson=null;}}
+ let layout='unknown';
+ if(packageJson)layout=packageJson.dependencies&&packageJson.dependencies.next?'next':'node';
+ else if(names.has('requirements.txt')||names.has('main.py')||names.has('app.py'))layout='python';
+ else if(names.has('index.php')||[...names].some(name=>name.endsWith('.php')))layout='php';
+ else if(names.has('Dockerfile'))layout='docker';
+ else if(names.has('index.html'))layout='static';
+ return {layout,packageJson,hasRequirements:names.has('requirements.txt')};
+}
 export function planRecipe({framework,layout,packageJson,startCmd,buildCmd,healthPath,hasRequirements=false}={}){
  const chosen=FRAMEWORKS.includes(framework)?framework:layout;
  if(!FRAMEWORKS.includes(chosen))throw new Error('Could not detect a supported framework. Add a package.json, requirements.txt, Dockerfile or index.html, or choose a framework.');
@@ -53,8 +69,10 @@ export function planRecipe({framework,layout,packageJson,startCmd,buildCmd,healt
  }
  else if(chosen==='python'){
   kind='process';
-  steps.push({command:'python3',args:['-m','venv','.venv']});
-  if(hasRequirements)steps.push({command:'.venv/bin/pip',args:['install','--disable-pip-version-check','--no-compile','-r','requirements.txt']});
+  if(hasRequirements){
+   steps.push({command:'python3',args:['-m','venv','.venv']});
+   steps.push({command:'.venv/bin/pip',args:['install','--disable-pip-version-check','--no-compile','-r','requirements.txt']});
+  }
   if(typeof startCmd==='string'&&startCmd.length>0&&startCmd.length<500)execStart='/bin/sh -lc '+JSON.stringify(startCmd);
   else execStart='.venv/bin/python main.py';
  }

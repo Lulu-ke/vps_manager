@@ -80,9 +80,13 @@ Do not rerun `scripts/migration/convert.mjs`: it overwrites extracted components
 
 Regenerate the portable source ZIP before the final build. `scripts/package-release.py` packages server/installer/prebuilt UI with a per-file manifest, excluding source ZIPs, prototype HTML and bootstrap. `installer/bootstrap.sh` pins the exact archive checksum. Publish a **new immutable version/hash**, never replace an old release asset. Separate release signing and automatic platform rollback are not yet implemented.
 
+## Run 1 status (2026-11-28 evening)
+
+Run 1 has its core engine: workload agent + registry + build queue + origin-isolated deployments + live UI panel (commits `c257195`, `1e85638`), with real-process tests green (36 server tests) and a parity-harness E2E that deploys a Node.js app from the live UI and asserts served bytes. GitHub/webhook integration is code-complete (encrypted tokens, signature verification, dedupe, auto-deploy) but its integration test is marked skip while red — diagnose before closing Run 1. Not started: File manager real ops, databases, phpMyAdmin/pgAdmin, domains/HTTPS, installer workload unit, alpha.10 release. **The VPS still runs alpha.9**; do not upgrade until the next release is green and packaged.
+
 ## Next agent's first actions
 
 1. Pull `main`; compare installed release to the published version without resetting state. If alpha.9 is not installed, apply the runbook command from an authorized environment and record actual host evidence.
 2. Verify measured monitoring and security availability on that release. MFA remains opt-in; keep IP active. Observe unattended renewal when due (certificate expiry reported as 5 December 2026); a planned host reboot check remains pending.
-3. Start **Run 1** from `docs/FIVE_RUN_DELIVERY_PLAN.md`, beginning with app/control origin isolation, the constrained workload agent/queue and real durable registry. Complete all source, file, database and domain acceptance paths before closing the run.
+3. Continue **Run 1** from `docs/FIVE_RUN_DELIVERY_PLAN.md` and the progress notes in `docs/FOUNDATION_CHECKLIST.md` (engine and live UI are in place; GitHub test red; file manager/databases/domains/installer pending). Complete all source, file, database and domain acceptance paths before closing the run.
 4. Commit tested checkpoints and update the checklist/evidence before context ends. No secrets, raw claims/recovery links, session cookies or private backup material belong in source, release assets or logs.

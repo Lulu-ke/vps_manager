@@ -4,7 +4,7 @@ import {resolve,sep,extname,join} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {isDirectExecution} from './entrypoint.mjs';
-import {createHash} from 'node:crypto';
+import {createHash,createHmac} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest} from './store.mjs';
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
@@ -36,7 +36,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    while(pending.length){
     const job=pending.shift();
     let result=null;
-    try{result=await workload.call('build.start',job.payload);}
+    try{result=await workload.call(job.payload.repo?'build.github':'build.start',job.payload);}
     catch(error){result={ok:false,error:error.message};}
     const app=registry.finishBuild(job.jobId,result.ok!==false&&result.ok===true?true:false,result.ok===true?null:result.error||'The build did not complete.');
     if(!app||app.status!=='live')try{await syncApplicationNginx();}catch{}
@@ -66,6 +66,31 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    if(transportTLS&&req.headers['x-forwarded-proto']!=='https')throw fault(400,'https_required','Use HTTPS to open this server.');
    const url=new URL(req.url,origin),path=url.pathname;
    if(path.startsWith('/api/')){
+    if(req.method==='POST'&&path.startsWith('/api/webhooks/github/')){
+     const slug=decodeURIComponent(path.split('/')[3]);
+     const app=registry.application(slug);if(!app)throw fault(404,'unknown_webhook','Unknown webhook.');
+     const link=registry.githubLink(slug);if(!link)throw fault(404,'unknown_webhook','No repository is connected to this application.');
+     const raw=[];let rawSize=0;
+     for await(const chunk of req){rawSize+=chunk.length;if(rawSize>1024*1024)throw fault(413,'request_too_large','The webhook payload is too large.');raw.push(chunk);}
+     const rawBody=Buffer.concat(raw);
+     const signatureHeader=String(req.headers['x-hub-signature-256']||'');
+     const secret=registry.webhookSecret(slug);
+     const expected='sha256='+createHmac('sha256',secret||'').update(rawBody).digest('hex');
+     if(!signatureHeader||signatureHeader.length!==expected.length||!equal(signatureHeader,expected))throw fault(401,'invalid_signature','The webhook signature is invalid.');
+     const event=String(req.headers['x-github-event']||'');
+     if(event!=='push')return send(res,200,{ok:true,ignored:event});
+     const delivery=String(req.headers['x-github-delivery']||'');
+     if(!delivery||!registry.recordDelivery(slug,delivery))return send(res,200,{ok:true,duplicate:true});
+     let payload;try{payload=JSON.parse(rawBody.toString('utf8'));}catch{throw fault(400,'invalid_json','The webhook payload is not valid JSON.');}
+     const ref=String(payload.ref||'');
+     if(!ref.startsWith('refs/heads/')||ref.slice('refs/heads/'.length)!==link.branch)return send(res,200,{ok:true,ignored:ref||'no branch ref'});
+     const token=registry.githubToken(slug);
+     const revision=new Date().toISOString().replace(/\D/g,'').slice(0,14)+createHash('sha256').update(delivery).digest('hex').slice(0,6);
+     const info=store.transaction(()=>{const rev=store.run('INSERT INTO revisions(app_id,revision,source,status,created_at) VALUES(?,?,?,?,?)',app.id,revision,'github','building',Date.now());store.run('INSERT INTO builds(app_id,revision_id,job_id,state,created_at) VALUES(?,?,?,?,?)',app.id,rev.lastInsertRowid,'b'+revision,'queued',Date.now());store.run('UPDATE applications SET status=? WHERE id=?','building',app.id);});
+     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',port:app.port,healthPath:'/',repo:link.repo,branch:link.branch,token,url:'https://codeload.github.com/'+link.repo+'/tar.gz/refs/heads/'+link.branch,env:registry.getEnv(slug)}});
+     store.audit('app.webhook_deploy');
+     return send(res,202,{ok:true,queued:true,revision});
+    }
     if(!['GET','POST','PUT'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
     if(req.method!=='GET'&&req.headers.origin!==origin)throw fault(403,'invalid_origin','This request must come from your dashboard.');
     if(req.method==='GET'&&path==='/api/setup/status'){const settings=store.one('SELECT ready FROM settings WHERE id=1'),claim=store.one('SELECT consumed_at FROM claims WHERE id=1');return send(res,200,{state:settings.ready?'ready':store.owner()?'owner_created':claim?.consumed_at?'claimed':'unclaimed',serverIP:config.serverIP,https:transportTLS?'valid':'pending',mfaRequired:false});}
@@ -183,6 +208,27 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const volume=registry.addVolume(slug,String(values.name||''));
      const result=await workload.call('volume.create',{slug,name:volume.name}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
      return send(res,201,{ok:true,...volume,served:result.path});
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/github$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req);
+     registry.application(slug);
+     const secret=token();registry.setGithubLink(slug,{repo:String(values.repo||''),branch:String(values.branch||'main'),token:typeof values.token==='string'&&values.token.length?values.token:undefined},secret);
+     registry.setWebhookSecret(slug,secret);
+     store.audit('app.github_link_saved');
+     return send(res,201,{ok:true,webhookPath:'/api/webhooks/github/'+slug,secret,note:'Create the webhook in GitHub with JSON content type and this secret; it is shown once.'});
+    }
+    if(req.method==='GET'&&/^\/api\/applications\/[^/]+\/github$/.test(path)){
+     requireSession(req);
+     const slug=decodeURIComponent(path.split('/')[3]);
+     const link=registry.githubLink(slug);
+     return send(res,200,link?{connected:true,...link,webhookPath:'/api/webhooks/github/'+slug}:{connected:false});
+    }
+    if(req.method==='DELETE'&&/^\/api\/applications\/[^/]+\/github$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]);
+     registry.clearGithubLink(slug);
+     return send(res,200,{ok:true});
     }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }

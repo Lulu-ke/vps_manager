@@ -17,7 +17,8 @@ export function createRegistry(store,{now=Date.now}={}){
  CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, revision TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'building', created_at INTEGER NOT NULL, UNIQUE(app_id, revision));
  CREATE TABLE IF NOT EXISTS builds(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, revision_id INTEGER NOT NULL, job_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'queued', error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER);
  CREATE TABLE IF NOT EXISTS app_env(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, key TEXT NOT NULL, UNIQUE(app_id,key));
- CREATE TABLE IF NOT EXISTS app_volumes(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, name TEXT NOT NULL, UNIQUE(app_id,name));`);
+ CREATE TABLE IF NOT EXISTS app_volumes(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, name TEXT NOT NULL, UNIQUE(app_id,name));
+ CREATE TABLE IF NOT EXISTS github_links(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL UNIQUE, repo TEXT NOT NULL, branch TEXT NOT NULL, has_token INTEGER NOT NULL DEFAULT 0, webhook_digest TEXT NOT NULL, deliveries TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);`);
  const one=store.one,run=store.run;
  function application(slug){const app=one('SELECT * FROM applications WHERE slug=?',slug);if(!app)return null;return {...app,currentRevision:app.current_revision};}
  function listApplications(){return db.prepare('SELECT * FROM applications ORDER BY id').all().map(item=>({...item,currentRevision:item.current_revision}))}
@@ -107,5 +108,42 @@ function secretId(appId,key){return 'appenv.'+appId+'.'+key;}
    return {slug};
   });
  }
- return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication};
+ function setGithubLink(slug,values,webhookSecret){
+  if(!/^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(values.repo))throw new Error('Use a GitHub repository like owner/name.');
+  if(typeof values.branch!=='string'||!/^[-A-Za-z0-9._/]{1,200}$/.test(values.branch))throw new Error('Enter a valid branch name.');
+  return store.transaction(()=>{
+   const app=application(slug);
+   const existing=one('SELECT id FROM github_links WHERE app_id=?',app.id);
+   const hasToken=existing?Boolean(existing.has_token)||!!values.token:!!values.token;
+   if(values.token)store.setSecret('github.token.'+app.id,values.token);
+   if(!existing&&values.token===undefined)store.setSecret('github.token.'+app.id,'');
+   const digest=digest(webhookSecret);
+   if(existing)run('UPDATE github_links SET repo=?,branch=?,has_token=?,webhook_digest=? WHERE id=?',values.repo,values.branch,hasToken?1:0,digest,existing.id);
+   else run('INSERT INTO github_links(app_id,repo,branch,has_token,webhook_digest,created_at) VALUES(?,?,?,?,?,?)',app.id,values.repo,values.branch,hasToken?1:0,digest,now());
+   store.audit('app.github_linked');
+   return {repo:values.repo,branch:values.branch,hasToken};
+  });
+ }
+ function githubLink(slug){
+  const app=application(slug);if(!app)return null;
+  const row=one('SELECT * FROM github_links WHERE app_id=?',app.id);
+  if(!row)return null;
+  return {repo:row.repo,branch:row.branch,hasToken:!!row.has_token,deliveries:JSON.parse(row.deliveries||'[]')};
+ }
+ function clearGithubLink(slug){const app=application(slug);run('DELETE FROM github_links WHERE app_id=?',app.id);store.run('DELETE FROM secrets WHERE id=?','github.token.'+app.id);store.run('DELETE FROM secrets WHERE id=?','github.webhook.'+app.id);return {slug};}
+ function githubToken(slug){const app=application(slug);const value=store.getSecret('github.token.'+app.id);return value&&value.length?value:null;}
+ function setWebhookSecret(slug,secret){const app=application(slug);store.setSecret('github.webhook.'+app.id,secret);}
+ function webhookSecret(slug){const app=application(slug);try{return store.getSecret('github.webhook.'+app.id);}catch{return null;}}
+ function recordDelivery(slug,deliveryId){
+  const app=application(slug);if(!app)return false;
+  return store.transaction(()=>{
+   const row=one('SELECT deliveries FROM github_links WHERE app_id=?',app.id);
+   const list=JSON.parse(row.deliveries||'[]');
+   if(list.includes(deliveryId))return false;
+   list.push(deliveryId);
+   run('UPDATE github_links SET deliveries=? WHERE app_id=?',JSON.stringify(list.slice(-32)),app.id);
+   return true;
+  });
+ }
+ return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery};
 }

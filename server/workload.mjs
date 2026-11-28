@@ -1,9 +1,12 @@
 import http from 'node:http';
+import https from 'node:https';
+import {createWriteStream} from 'node:fs';
 import {readFileSync,writeFileSync,existsSync,unlinkSync,lstatSync,mkdirSync,readdirSync,statSync,chmodSync,chownSync,rmSync,symlinkSync,renameSync,cpSync} from 'node:fs';
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
 import {join,resolve,dirname,basename} from 'node:path';
 import {isDirectExecution} from './entrypoint.mjs';
+import {detectFromDirectory,planRecipe} from './recipes.mjs';
 
 export function signature(key,method,path,timestamp,nonce){return createHmac('sha256',key).update([method,path,timestamp,nonce].join('\n')).digest('hex');}
 const MAX_LOG=10*1024*1024,BUILD_TIMEOUT=15*60_000,HEALTH_TIMEOUT=45_000;
@@ -136,7 +139,7 @@ function healthCheck(port,path){
  * and bounded logs. Application code never executes in the control process;
  * application processes run as dedicated non-root system users.
  */
-export function createWorkload(key,{now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess}={}){
+export function createWorkload(key,{now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}={}){
  const root=resolve(workRoot);
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
  const launch=startProcess||defaultStart;
@@ -194,7 +197,73 @@ export function createWorkload(key,{now=Date.now,random=id=>randomBytes(id),exec
   try{writeFileSync(logPath,log);}catch{}
   return {ok:true,release,logPath};
  }
- const operations={
+ async function fetchTarball(url,token,target,fetcher){
+ return new Promise((resolve,reject)=>{
+  const headers={'User-Agent':'vps-manager-workload','Accept':'application/vnd.github+json',...(token?{Authorization:'Bearer '+token}:{})};
+  const request=(fetcher||https.get)({url,headers},response=>{
+   if(response.statusCode!==200){response.resume();reject(new Error('Source fetch failed (HTTP '+response.statusCode+'). Check the repository, branch and token.'));return;}
+   const file=createWriteStream(target,{mode:0o600});let bytes=0;
+   response.on('data',chunk=>{bytes+=chunk.length;if(bytes>64*1024*1024){request.destroy(new Error('Source exceeds the 64 MB limit.'));}});
+   response.pipe(file);
+   file.on('finish',()=>file.close(()=>resolve(bytes)));
+   file.on('error',reject);
+  }).on('error',reject);
+  if(request.setTimeout)request.setTimeout(120_000,()=>request.destroy(new Error('The source download timed out.')));
+ });
+}
+const operations={
+  async 'build.github'(values){
+   for(const field of ['jobId','slug','revision','port','repo','branch'])if(values[field]===undefined)throw new Error('Missing '+field+'.');
+   if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');
+   if(!/^[0-9]{14}-[0-9a-f]{6}$/.test(values.revision))throw new Error('Invalid revision id.');
+   if(!Number.isInteger(values.port)||values.port<PORT_RANGE[0]||values.port>PORT_RANGE[1])throw new Error('Invalid port.');
+   if(!/^https:\/\/[a-z0-9.-]+\//.test(values.url||''))throw new Error('Invalid source URL.');
+   const work=resolve(root,values.slug);
+   mkdirSync(join(work,'builds'),{recursive:true,mode:0o750});
+   const logPath=join(work,'builds',values.jobId+'.log');
+   let log='['+new Date(now()).toISOString()+'] GitHub build '+values.jobId+' for '+values.slug+' ('+values.repo+'@'+values.branch+')\n';
+   const append=text=>{log+=text+'\n';try{if(statSync(logPath).size<MAX_LOG)writeFileSync(logPath,log);}catch{}};
+   let release=null,plan=null;
+   try{
+    release=materialize(values.slug,values.revision,[]);
+    const archive=join(release,'..','..','builds',values.jobId+'.tgz');
+    append('downloading source');
+    await fetchTarball(values.url,values.token||null,archive,githubFetch);
+    append('extracting source');
+    const tar=spawnSync('tar',['-xzf',archive,'-C',release,'--strip-components=1','--no-same-owner'],{encoding:'utf8',timeout:120_000});
+    rmSync(archive,{force:true});
+    if(tar.status!==0)throw new Error('Extraction failed: '+(tar.stderr||'tar error').slice(0,200));
+    const detected=detectFromDirectory(release);
+    if(detected.layout==='unknown')throw new Error('Could not detect a supported framework in the repository. Add a package.json, requirements.txt, Dockerfile or index.html.');
+    plan=planRecipe({framework:values.framework&&values.framework!=='auto'?values.framework:undefined,layout:detected.layout,packageJson:detected.packageJson,hasRequirements:detected.hasRequirements,healthPath:values.healthPath});
+    append('detected '+plan.framework+' ('+(plan.steps.length)+' build steps)');
+    const nodeBin='/opt/vps-manager/node/bin';
+    const env={PATH:nodeBin+':/usr/local/bin:/usr/bin:/bin',HOME:work,PORT:String(values.port),...Object.fromEntries((values.env||[]).map(item=>[item.key,item.value]))};
+    for(const step of plan.steps){
+     append('$ '+step.command+' '+step.args.join(' '));
+     const result=await exec(step.command,step.args,{cwd:release,env,timeout:BUILD_TIMEOUT});
+     append(result.output||'');
+     if(result.code!==0)throw new Error('Build step failed (exit '+result.code+'). See the build log.');
+    }
+    append('build steps finished');
+   }catch(error){
+    append('FAILED: '+error.message);
+    try{writeFileSync(logPath,log);}catch{}
+    return {ok:false,error:error.message,logPath};
+   }
+   try{writeFileSync(logPath,log);}catch{}
+   let probe={healthy:false,status:0};
+   if(plan.kind==='static'){probe={healthy:true,status:200};}
+   else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/');}
+   if(!probe.healthy){
+    if(plan.kind!=='static'){try{ctl('stop','vps-app-'+values.slug);}catch{}}
+    return {ok:false,error:'The application did not pass its health check.',logPath};
+   }
+   const link=join(work,'.current-'+random(4).toString('hex'));
+   symlinkSync(join('releases',values.revision),link);
+   renameSync(link,join(work,'current'));
+   return {ok:true,release,health:probe,logPath,framework:plan.framework};
+  },
   async 'build.start'(values){
    for(const field of ['jobId','slug','revision','recipe','port'])if(typeof values[field]!=='string'&&typeof values[field]!=='number')throw new Error('Missing '+field+'.');
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');
