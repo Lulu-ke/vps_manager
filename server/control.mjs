@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync} from 'node:fs';
-import {resolve,sep,extname} from 'node:path';
+import {resolve,sep,extname,join} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {isDirectExecution} from './entrypoint.mjs';
@@ -9,6 +9,9 @@ import {openStore,hashPassword,verifyPassword,equal,digest} from './store.mjs';
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
 import {createSecurity} from './security.mjs';
+import {createRegistry} from './registry.mjs';
+import {inspectSources,planRecipe} from './recipes.mjs';
+import {workloadCall} from './workload.mjs';
 const cookieName='__Host-vps_session';
 const types={'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.webp':'image/webp','.ico':'image/x-icon','.json':'application/json'};
 export const ipOrigin=ip=>`https://${isIP(ip)===6?'['+ip+']':ip}`;
@@ -22,6 +25,33 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  const hashes=[...index.toString().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter(m=>!m[1].includes('src=')).map(m=>"'sha256-"+createHash('sha256').update(m[2]).digest('base64')+"'");
  const csp=`default-src 'self'; script-src 'self' ${hashes.join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
  let hashing=false;const dummyPromise=hashPassword('unavailable-owner-account-password');
+ const registry=createRegistry(store);
+ const workload=config.workload||{call:(operation,payload)=>workloadCall(config.workloadSocket,readFileSync(config.workloadKey),operation,payload)};
+ // Build queue: serialized on the host (a 1 vCPU target), durable rows survive restarts.
+ const pending=[];let draining=false;
+ function enqueueBuildJob(job){pending.push(job);drainQueue();}
+ async function drainQueue(){
+  if(draining)return;draining=true;
+  try{
+   while(pending.length){
+    const job=pending.shift();
+    let result=null;
+    try{result=await workload.call('build.start',job.payload);}
+    catch(error){result={ok:false,error:error.message};}
+    const app=registry.finishBuild(job.jobId,result.ok!==false&&result.ok===true?true:false,result.ok===true?null:result.error||'The build did not complete.');
+    if(!app||app.status!=='live')try{await syncApplicationNginx();}catch{}
+    if(app&&app.kind==='static'&&result.ok)try{await syncApplicationNginx();}catch{}
+   }
+  }finally{draining=false;}
+ }
+ const workRoot=resolve(config.workDirectory||'/var/lib/vps-manager-work');
+ async function syncApplicationNginx(){
+  const servers=registry.listApplications().map(app=>({slug:app.slug,port:app.port,serverIP:config.serverIP,kind:app.kind,root:join(workRoot,app.slug,'current')}));
+  await workload.call('nginx.sync',{servers,serverIP:config.serverIP});
+ }
+ for(const stale of store.db.prepare("SELECT job_id FROM builds WHERE state='queued'").all())registry.finishBuild(stale.job_id,false,'The service restarted before this build ran. Deploy again to retry.');
+ function redact(slug,text){let output=String(text);try{for(const item of registry.getEnv(slug))if(item.value&&item.value.length>=4)output=output.split(item.value).join('••••••');}catch{}return output;}
+ function originOf(app){return ipOrigin(config.serverIP)+':'+app.port;}
  function address(){const value=JSON.parse(store.one('SELECT address FROM settings WHERE id=1').address);return value.mode?value:dashboardAddress({mode:'ip'},config.serverIP);}
  function rawCookie(req){const match=(req.headers.cookie||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith(cookieName+'='));if(match.length!==1)return '';return match[0].slice(cookieName.length+1);}
  function setCookie(res,result){res.setHeader('Set-Cookie',`${cookieName}=${result.raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(result.ttl/1000)}`);}
@@ -58,6 +88,102 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(req.method==='GET'&&path==='/api/server/status'){requireSession(req);try{return send(res,200,await agent());}catch{throw fault(503,'agent_unavailable','The server agent is unavailable. Check its service.');}}
     if(req.method==='GET'&&path==='/api/deployments'){requireSession(req);if(!config.appsDirectory)throw fault(501,'not_available','Application deployment is not enabled on this server yet.');return send(res,200,listBundles({appsDirectory:config.appsDirectory}));}
     if(req.method==='POST'&&path==='/api/deployments'){requireSession(req,'owner',true);if(!config.appsDirectory)throw fault(501,'not_available','Application deployment is not enabled on this server yet.');const values=await body(req,18*1024*1024);let result;try{result=installBundle({appsDirectory:config.appsDirectory,slug:values.slug,files:values.files});}catch(error){throw fault(400,'invalid_bundle',error.message);}store.audit('app.deployed');return send(res,201,result);}
+    if(req.method==='GET'&&path==='/api/applications'){requireSession(req);return send(res,200,registry.listApplications().map(app=>({...app,currentRevision:app.current_revision,origin:originOf(app)})));}
+    if(req.method==='POST'&&path==='/api/applications'){
+     const current=requireSession(req,'owner',true);
+     const values=await body(req,64*1024*1024);
+     let app,job,plan;
+     try{
+      const sources=inspectSources(values.files||[]);
+      plan=planRecipe({framework:values.framework,layout:sources.layout,packageJson:sources.packageJson,startCmd:values.startCmd,buildCmd:values.buildCmd,healthPath:values.healthPath,hasRequirements:!!sources.files['requirements.txt']});
+      app=registry.createApplication({slug:values.slug,framework:plan.framework});
+      for(const item of Array.isArray(values.env)?values.env.slice(0,64):[])registry.setEnv(app.slug,String(item.key||''),String(item.value??''));
+      job=registry.enqueueBuild(app.slug,'upload',plan.steps,plan.execStart);
+     }catch(error){
+      try{if(app)await workload.call('app.delete',{slug:app.slug}).catch(()=>{});}catch{}
+      try{if(app)registry.deleteApplication(app.slug);}catch{}
+      throw fault(400,'invalid_application',error.message);
+     }
+     if(registry.getEnv(app.slug).length)await workload.call('env.write',{slug:app.slug,env:registry.getEnv(app.slug)}).catch(()=>{});
+     const payload={jobId:job.jobId,slug:app.slug,revision:job.revision,recipe:plan.framework,kind:plan.kind,port:app.port,healthPath:plan.healthPath,steps:plan.steps,execStart:plan.execStart,env:registry.getEnv(app.slug),files:(values.files||[]).map(file=>({path:file.path,content:file.content}))};
+     enqueueBuildJob({jobId:job.jobId,payload});
+     try{await syncApplicationNginx();}catch{}
+     store.audit('app.created');
+     return send(res,202,{slug:app.slug,port:app.port,origin:originOf(app),revision:job.revision,jobId:job.jobId,framework:plan.framework,kind:plan.kind});
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/redeploy$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req,64*1024*1024);
+     const app=registry.application(slug);if(!app)throw fault(404,'unknown_application','No such application.');
+     const sources=inspectSources(values.files||[]);
+     const plan=planRecipe({framework:values.framework||app.framework,layout:sources.layout,packageJson:sources.packageJson,startCmd:values.startCmd,buildCmd:values.buildCmd,healthPath:values.healthPath,hasRequirements:!!sources.files['requirements.txt']});
+     const job=registry.enqueueBuild(slug,'redeploy',plan.steps,plan.execStart);
+     if(Array.isArray(values.env))for(const item of values.env.slice(0,64))registry.setEnv(slug,String(item.key||''),String(item.value??''));
+     enqueueBuildJob({jobId:job.jobId,payload:{jobId:job.jobId,slug,revision:job.revision,recipe:plan.framework,kind:plan.kind,port:app.port,healthPath:plan.healthPath,steps:plan.steps,execStart:plan.execStart,env:registry.getEnv(slug),files:(values.files||[]).map(file=>({path:file.path,content:file.content}))}});
+     store.audit('app.redeployed');
+     return send(res,202,{slug,revision:job.revision,jobId:job.jobId,origin:originOf(app)});
+    }
+    if(req.method==='GET'&&path.startsWith('/api/applications/')&&path.split('/').length===4){
+     requireSession(req);
+     const app=registry.application(decodeURIComponent(path.split('/')[3]));
+     if(!app)throw fault(404,'unknown_application','No such application.');
+     return send(res,200,{...app,currentRevision:app.current_revision,origin:originOf(app),revisions:registry.revisions(app.slug),builds:registry.builds(app.slug),envKeys:registry.envKeys(app.slug),volumes:registry.volumes(app.slug)});
+    }
+    if(req.method==='GET'&&/^\/api\/applications\/[^/]+\/builds\/[^/]+\/log$/.test(path)){
+     requireSession(req);
+     const slug=decodeURIComponent(path.split('/')[3]),id=decodeURIComponent(path.split('/')[5]);
+     const app=registry.application(slug);if(!app)throw fault(404,'unknown_application','No such application.');
+     try{const result=await workload.call('build.log',{slug,jobId:id});return send(res,200,{log:redact(slug,result.log||''),truncated:!!result.truncated});}
+     catch(error){throw fault(503,'workload_unavailable',error.message);}
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/lifecycle$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req);
+     const app=registry.application(slug);if(!app)throw fault(404,'unknown_application','No such application.');
+     if(!['start','stop','restart','delete'].includes(values.action))throw fault(400,'invalid_action','Unknown lifecycle action.');
+     if(values.action==='delete'){
+      await workload.call('app.delete',{slug}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+      registry.deleteApplication(slug);await syncApplicationNginx().catch(()=>{});
+      store.audit('app.deleted');return send(res,200,{ok:true,slug});
+     }
+     await workload.call('appctl',{slug,action:values.action}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+     registry.setApplicationStatus(slug,values.action==='stop'?'stopped':app.current_revision?'live':'creating');
+     store.audit('app.lifecycle');
+     return send(res,200,{ok:true,slug,status:registry.application(slug).status});
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/rollback$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req);
+     if(typeof values.revision!=='string')throw fault(400,'invalid_revision','Choose a release to roll back to.');
+     const app=registry.markRevisionLive(slug,values.revision);
+     const result=await workload.call('release.activate',{slug,revision:values.revision}).catch(error=>{registry.setApplicationStatus(slug,'failed');throw fault(503,'workload_unavailable',error.message);});
+     if(!result.ok)throw fault(500,'rollback_failed',result.error||'The rollback could not be applied.');
+     store.audit('app.rolled_back');
+     return send(res,200,{ok:true,slug,currentRevision:values.revision});
+    }
+    if(req.method==='PUT'&&/^\/api\/applications\/[^/]+\/env$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req);
+     registry.setEnv(slug,String(values.key||''),String(values.value??''));
+     const result=await workload.call('env.write',{slug,env:registry.getEnv(slug)}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+     if(!result.ok)throw fault(500,'env_failed',result.error||'The environment could not be applied.');
+     store.audit('app.env_changed');
+     return send(res,200,{ok:true,keys:registry.envKeys(slug)});
+    }
+    if(req.method==='DELETE'&&/^\/api\/applications\/[^/]+\/env\/[^/]+$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),key=decodeURIComponent(path.split('/')[5]);
+     registry.deleteEnv(slug,key);
+     await workload.call('env.write',{slug,env:registry.getEnv(slug)}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+     return send(res,200,{ok:true,keys:registry.envKeys(slug)});
+    }
+    if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/volumes$/.test(path)){
+     requireSession(req,'owner',true);
+     const slug=decodeURIComponent(path.split('/')[3]),values=await body(req);
+     const volume=registry.addVolume(slug,String(values.name||''));
+     const result=await workload.call('volume.create',{slug,name:volume.name}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+     return send(res,201,{ok:true,...volume,served:result.path});
+    }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
    if(!['GET','HEAD'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
