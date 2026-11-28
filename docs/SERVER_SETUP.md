@@ -18,7 +18,18 @@ Everything else in the workspace remains labelled preview functionality. Browser
 
 ## Install and onboard
 
-Use the immutable bootstrap URL and exact command shown in the repository release. The bootstrap verifies a fixed SHA-256 for the prebuilt release before extraction. These releases are checksum-verified; a separate release-signing system is not implemented.
+The published alpha is [v0.1.0-alpha.1](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.1). Its remote archive and immutable bootstrap were downloaded again and verified against the locally built files.
+
+After connecting to the VPS as root, download this exact bootstrap and run it:
+
+```sh
+curl --fail --silent --show-error --location \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/400a90246752085e6c4707d1d2142d7cfa448866/installer/bootstrap.sh \
+  -o /root/vps-manager-install.sh
+bash /root/vps-manager-install.sh --ip 95.211.164.33
+```
+
+For preflight only, add `--check` to the second command. The installer performs the same preflight before an actual install. The bootstrap verifies a fixed SHA-256 for the prebuilt release before extraction. These releases are checksum-verified; a separate release-signing system is not implemented.
 
 Run it as root on a dedicated supported host, supplying `--ip PUBLIC_IPV4`. `--check` downloads/verifies the release and runs preflight without installing packages or changing persistent server configuration. Python 3 must already be available.
 

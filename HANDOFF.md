@@ -8,6 +8,8 @@ The operator supplied GitHub and VPS credentials outside source. GitHub write ac
 
 The private review site is the previously published UI at https://portside-vps-console.spiritedghat4.chatgpt.site. It has not been changed into the live server installation. The user-owned GitHub repository is the deployment source for the new server release.
 
+Published alpha: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.1. The exact bootstrap command is in `docs/SERVER_SETUP.md`; its commit is `400a90246752085e6c4707d1d2142d7cfa448866`. Both remote assets were fetched and verified. This is publication evidence, not host-installation evidence.
+
 ## Implemented first slice
 
 - `server/control.mjs`: static UI/API service, atomic claim exchange, first owner, real authentication/session rotation, origin/CSRF checks, sign-in/out, pending dashboard address and authenticated agent status.
