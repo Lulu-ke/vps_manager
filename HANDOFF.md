@@ -22,12 +22,13 @@ Read `AGENTS.md`, `docs/FOUNDATION_CHECKLIST.md` and `docs/SERVER_SETUP.md` befo
 | Live monitoring, `c9e5e6d` | Five-second authenticated polling, real CPU-time deltas/available memory/disk/uptime, fixed-unit systemd state, bounded visit history, loading/error/stale states and cleanup. Automated metric and native UI tests pass. |
 | Recovery/MFA, `8954b90` | Root-issued expiring recovery, native password reset, optional TOTP enrollment/confirmation, local QR, encrypted seed, digest-only one-use codes, replay protection, restricted second-factor session, authenticated disable/regeneration. Server and native UI/API tests pass. Pushed to `main` at the owner's request. |
 | Alpha.9 hardening/release | Restore activation requires the control service stopped and invalidates restored sessions/claims/recovery grants/pending enrollment. Preserves enrolled MFA and the prior live directory. API contract/runbooks updated. See release command and verification below. |
+| Alpha.9 installed, 2026-11-28 | Installed from the pinned v0.1.0-alpha.9 bootstrap after a verified pre-upgrade backup. Health: release alpha.9, agent authenticated (`server.status`), owner/`ready` intact, prior owner session survived, zero warnings. Control+agent restart re-verified; staging renewal dry-run passed; timer armed. `first-app` still served (200). MFA endpoints auth-gated (401 unauthenticated); MFA remains off. Browser/device review still pending. |
 
 No new owner was created on the VPS and MFA was not enabled for the owner's account by this workspace.
 
 ## Access and deployment status
 
-Earlier workspace/agent SSH checks above are retained as completed evidence. **This current execution environment's direct TCP probe to 95.211.164.33:22 returns `[Errno 101] Network is unreachable`** (28 November 2026); it could not install alpha.9 or inspect the owner's current browser. Do not replace the earlier evidence with a blanket statement that SSH never worked. Do not route through another remote runner to bypass restrictions.
+Authorized SSH works in the current execution environment again (the earlier `Network is unreachable` probe no longer applies). The host fingerprint is verified before authentication on every connection. Alpha.9 was installed from here on 28 November 2026; see the checkpoint table. Do not route through another remote runner, and do not replace owner-confirmed evidence with workspace observations.
 
 User-supplied ED25519 host fingerprint: `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`. Verify it before authentication when an authorized SSH-capable environment is available. Credentials remain outside this repository; never print them, copy them into handoff, or request the administrator password for diagnostics.
 

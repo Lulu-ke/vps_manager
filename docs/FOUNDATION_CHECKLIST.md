@@ -20,7 +20,7 @@ Updated 28 November 2026. Start with `HANDOFF.md` and `docs/SERVER_SETUP.md`.
 - [x] Confirm authenticated agent response and renewal timer on the VPS (2026-11-28): the release's own `agentStatus` call against the installed socket returned live metrics with the installed key; a wrong-key control was rejected; `vps-manager-renew.timer` armed with 4-hour cadence.
 - [x] Rehearse certificate renewal on the VPS (2026-11-28): `certbot renew --dry-run` completed against the staging CA with "no renewal failures". This was a dry-run only; the actual unattended renewal stays unobserved until due (certificate expiry 2026-12-05).
 
-Earlier SSH-capable workspace checks are recorded above and retain their evidence. This current environment returns `[Errno 101] Network is unreachable` when probing the VPS SSH port (28 November 2026). Alpha.9 therefore still requires installation from an authorized environment. Never request the administrator password for diagnostics or route through another runner to bypass restrictions.
+Earlier SSH-capable workspace checks are recorded above. The current environment again has authorized SSH access (host fingerprint re-verified before authentication on 28 November 2026) and used it to install alpha.9. Never request the administrator password for diagnostics or route through another runner to bypass restrictions.
 
 ## 2. Backups and restore
 
@@ -36,7 +36,7 @@ Earlier SSH-capable workspace checks are recorded above and retain their evidenc
 - [x] Optional TOTP enrollment/confirmation, local QR/manual setup, encrypted seed, replay protection and digest-only one-use recovery codes. RFC 6238 vectors, expiry/replay/concurrency and persistence/migration tests pass.
 - [x] Restricted password-verified session, second-factor sign-in, current-password/fresh-factor disable/regeneration and session rotation. Native UI through the actual API tested; MFA stays disabled until the owner enrolls.
 - [x] Restored activation invalidates old sessions, claims, recovery grants and pending enrollment; retains enrolled MFA. CLI refuses activation while control is active/unknown. Previous live state is preserved.
-- [ ] Install alpha.9 on the VPS and observe live Monitoring and Security. Do not reset the real owner or auto-enable MFA.
+- [x] Install alpha.9 on the VPS and observe live Monitoring and Security. Do not reset the real owner or auto-enable MFA. (2026-11-28: installed via the pinned v0.1.0-alpha.9 bootstrap after a verified pre-upgrade backup; `vps-manager health` reports release alpha.9, authenticated agent (`server.status`), owner/`ready` intact, the pre-existing owner session survived, zero warnings. MFA endpoints are POST-only and auth-gated (401 unauthenticated); MFA stays off. Browser/device review of Monitoring and Security remains owner-side.)
 - [ ] Custom-domain validation/activation while retaining IP access and host-only sessions.
 - [ ] Actual hostname/DNS supplied by the user and domain HTTPS verified.
 
@@ -61,4 +61,5 @@ Commit tested slices and update this file before moving to the next one. Record 
 
 - [x] `npm test`: reference/credential/native Svelte/API tests and 31 server tests pass.
 - [x] `npm run check`: zero errors and warnings.
+- [x] Alpha.9 host validation: verified pre-upgrade backup, pinned-bootstrap install, owner/session/agent persistence, control+agent restart persistence, staging renewal dry-run ("all simulated renewals succeeded"), armed 4-hour timer, first-app still served. (2026-11-28)
 - [ ] Full browser/device layout, fresh-host install, host reboot and 1 GB workload benchmark remain separate checks.
