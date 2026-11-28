@@ -33,6 +33,7 @@ test('backup, verify, isolated restore and activation preserve owner, settings a
   assert.ok(existsSync(output));
   const verified=verifyBackup({packagePath:output,passphrase:PASSPHRASE});
   assert.equal(verified.owner,true);assert.equal(verified.ready,true);assert.ok(verified.sessions.owner>=1);
+  assert.deepEqual(verified.entries,['config.json','control.sqlite','vault.key'],'verify must report the sealed manifest, never an empty list');
   const restored=restoreBackup({packagePath:output,passphrase:PASSPHRASE,targetDirectory:join(directory,'restored')});
   assert.equal(restored.owner,true);
   const reopened=openStore(join(directory,'restored'));

@@ -15,11 +15,12 @@ export function snapshotDatabase(dataDirectory,snapshotPath){
  try{source.exec(`VACUUM INTO '${snapshotPath.replace(/'/g,"''")}'`);}finally{source.close();}
  chmodSync(snapshotPath,0o600);
 }
+function manifestOf(files){return Object.keys(files).sort().map(name=>({name,sha256:digest(files[name]),size:files[name].length}));}
 function seal(files,passphrase,created){
  const salt=randomBytes(16),iv=randomBytes(12);
  const key=derive(passphrase,salt);
  const encoded={};for(const [name,content] of Object.entries(files))encoded[name]=content.toString('base64');
- const plaintext=Buffer.from(JSON.stringify({created,files:encoded}),'utf8');
+ const plaintext=Buffer.from(JSON.stringify({created,manifest:manifestOf(files),files:encoded}),'utf8');
  const cipher=createCipheriv('aes-256-gcm',key,iv);cipher.setAAD(Buffer.from(MAGIC,'utf8'));
  const ciphertext=Buffer.concat([cipher.update(plaintext),cipher.final()]);
  const header={v:1,kdf:{salt:salt.toString('base64'),N:KDF.N,r:KDF.r,p:KDF.p},iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),created};
@@ -58,6 +59,18 @@ function readEntries(dataDirectory,{configPath}={}){
   return files;
  }finally{rmSync(work,{recursive:true,force:true});}
 }
+function requireManifest(payload){
+ const manifest=payload.manifest;
+ if(!Array.isArray(manifest)||!manifest.length)throw new Error('Backup manifest is missing; the package predates digest-sealed backups and must be re-created.');
+ const names=Object.keys(payload.files).sort();
+ const listed=manifest.map(entry=>entry.name).sort();
+ if(names.length!==listed.length||names.some((name,index)=>name!==listed[index]))throw new Error('Backup entries do not match the sealed manifest.');
+ for(const entry of manifest){
+  const actual=digest(Buffer.from(payload.files[entry.name],'base64'));
+  if(actual!==entry.sha256)throw new Error('Entry '+entry.name+' does not match its recorded digest.');
+ }
+ return manifest;
+}
 function inspectRestored(directory){
  const db=new DatabaseSync(join(directory,'control.sqlite'),{readOnly:true});
  try{
@@ -76,7 +89,7 @@ export function createBackup({dataDirectory,configPath,output,passphrase,now=Dat
  if(!existsSync(join(dataDirectory,'control.sqlite')))throw new Error('No control database at '+dataDirectory+'; nothing to back up.');
  const created=new Date(now()).toISOString();
  const files=readEntries(dataDirectory,{configPath});
- const manifest=Object.keys(files).sort().map(name=>({name,sha256:digest(files[name]),size:files[name].length}));
+ const manifest=manifestOf(files);
  const sealed=seal(files,passphrase,created);
  mkdirSync(resolve(output,'..'),{recursive:true});
  const staged=output+'.partial';
@@ -88,16 +101,12 @@ export function createBackup({dataDirectory,configPath,output,passphrase,now=Dat
 export function verifyBackup({packagePath,passphrase,workDirectory}={}){
  assertPassphrase(passphrase);
  const {header,payload}=openPackage(packagePath,passphrase);
- for(const entry of payload.manifest||[]){
-  if(!payload.files[entry.name])throw new Error('Backup is missing entry '+entry.name+'.');
-  const actual=digest(Buffer.from(payload.files[entry.name],'base64'));
-  if(actual!==entry.sha256)throw new Error('Entry '+entry.name+' does not match its recorded digest.');
- }
+ const manifest=requireManifest(payload);
  const work=workDirectory||mkdtempSync('/tmp/vps-manager-verify-');
  try{
   for(const entry of Object.keys(payload.files)){const target=join(work,entry);writeFileSync(target,Buffer.from(payload.files[entry],'base64'),{mode:0o600});chmodSync(target,0o600);}
   const state=inspectRestored(work);
-  return {created:header.created,entries:(payload.manifest||[]).map(entry=>entry.name),size:statSync(packagePath).size,...state};
+  return {created:header.created,entries:manifest.map(entry=>entry.name),size:statSync(packagePath).size,...state};
  }finally{rmSync(work,{recursive:true,force:true});}
 }
 /** Restore into a fresh, isolated directory. Never touches the live data directory. */
@@ -108,11 +117,8 @@ export function restoreBackup({packagePath,passphrase,targetDirectory}={}){
  if(target===live)throw new Error('Refusing to restore directly over the live data directory. Restore into an empty directory and use "backup activate".');
  if(existsSync(target)&&(statSync(target).isDirectory()?readdirSync(target).length:1))throw new Error('Restore target already exists and is not empty: '+target);
  const {header,payload}=openPackage(packagePath,passphrase);
- for(const entry of payload.manifest||[]){
-  const actual=digest(Buffer.from(payload.files[entry.name],'base64'));
-  if(actual!==entry.sha256)throw new Error('Entry '+entry.name+' does not match its recorded digest.');
- }
- for(const entry of payload.manifest||[]){
+ const manifest=requireManifest(payload);
+ for(const entry of manifest){
   if(!FILES.includes(entry.name))throw new Error('Refusing to restore unexpected entry '+entry.name+'.');
  }
  mkdirSync(target,{recursive:true,mode:0o700});chmodSync(target,0o700);

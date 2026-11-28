@@ -10,7 +10,7 @@ Updated 28 November 2026. Start with `HANDOFF.md` and `docs/SERVER_SETUP.md`.
 - [x] Setup/authentication, session rotation, origin/CSRF, vault and agent protocol automated tests pass at alpha.3.
 - [x] Installation runbook and handoff committed in `256db28`.
 - [x] Alpha.4 released with the operator health command and the automated restart-persistence test.
-- [x] Alpha.5 released with the visible account sign-out, encrypted backup/verify/restore and static application deployment (`/apps/`).
+- [x] Alpha.6 released with the visible account sign-out, encrypted backup/verify/restore and static application deployment (`/apps/`).
 
 ## 1. Verification
 
