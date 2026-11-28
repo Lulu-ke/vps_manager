@@ -1,6 +1,6 @@
 # Installation and first claim
 
-Status: the initial control API, real Svelte onboarding and installer are implemented; installation on the actual VPS remains unverified because workspace SSH is blocked. See [SERVER_SETUP.md](SERVER_SETUP.md) for implemented endpoints and limits. This document also describes the remaining production design.
+Status: the initial control API, real Svelte onboarding and installer are implemented; the user confirmed alpha.3 installation, administrator creation, IP selection and arrival at the homepage on 28 November 2026. Direct workspace SSH remains blocked; restart persistence, agent status and unattended renewal are separate pending checks. See [SERVER_SETUP.md](SERVER_SETUP.md) for implemented endpoints and limits. This document also describes the remaining production design.
 
 ## User journey
 
@@ -11,15 +11,15 @@ Status: the initial control API, real Svelte onboarding and installer are implem
 5. The user enters their name, administrator email, password and confirmation.
 6. The user keeps IP access or supplies a custom dashboard domain. The dashboard then opens.
 
-MFA is optional and configured under Settings → Security. The dashboard domain remains editable under Settings → Server. Applications, databases, mail and optional services are configured from the dashboard rather than added as installation steps.
+MFA remains optional in the design; enrollment is not implemented yet. The dashboard domain remains editable under Settings → Server. Applications, databases, mail and optional services are configured from the dashboard rather than added as installation steps.
 
 ## Installer responsibilities
 
 - Discover the supported OS/architecture, public IP, existing services, ports, disk, memory and Docker compatibility. The 1 vCPU / 1 GB RAM / 10 GB disk requirement is a target to benchmark, not a passed preflight today.
-- Install a signed/pinned release idempotently, preserve existing services/data, and make failures resumable. The final release repository and executable installation command are still to be supplied/implemented.
+- Install a pinned, checksum-verified release, preserve existing configuration/state, and make failures resumable. The working immutable alpha.3 command is documented in `SERVER_SETUP.md`; separate release signing and automated rollback remain future work.
 - Run the API with limited privileges and expose bounded operations through the authenticated agent. Use a protected local socket or separately authenticated transport; the browser has no Docker socket or root credential.
 - Provision the IP certificate, renewal, retry/monitoring and graceful reverse-proxy reload before showing a usable claim link. Store certificate keys outside File manager/storage roots.
-- Mint 32 random bytes for the claim; retain a digest, installation ID, creation/expiry and consumption state server-side. A 15-minute link and 30-minute restricted setup session are the proposed defaults.
+- Mint 32 random bytes for the claim; retain a digest, installation ID, creation/expiry and consumption state server-side. The implemented defaults are a 15-minute link and a 30-minute restricted setup session.
 - Print the raw link only to the requesting terminal. Redact claim request bodies and token material from access/application/service logs. A recovery command can mint a replacement only while the server remains unclaimed.
 - Once an owner exists, ordinary claim issuance is disabled. Account recovery is a separate explicit root/operator procedure and must not silently create a second owner.
 

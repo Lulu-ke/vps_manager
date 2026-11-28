@@ -3,7 +3,7 @@
   "info": {
     "title": "VPS manager setup contract",
     "version": "0.1.0-alpha.1",
-    "description": "Initial control API implemented in server/control.mjs. Root installer and real VPS verification remain pending. Dashboard domains are recorded as pending; automatic domain activation and MFA enrollment are not implemented."
+    "description": "Initial setup/auth control API implemented in server/control.mjs and installed in alpha.3. User confirmed administrator creation, server-IP selection and arrival at the homepage. Restart persistence, agent-status verification and unattended renewal remain host checks. Dashboard domains are pending activation; MFA enrollment is not implemented."
   },
   "servers": [
     {

@@ -1,6 +1,6 @@
 # SvelteKit interface architecture
 
-Status: UI conversion implemented. The approved HTML prototype is preserved in `prototype/`; the current app is Svelte 5 / SvelteKit 2. VPS integration remains separate and unimplemented.
+Status: UI conversion implemented. The approved HTML prototype is preserved in `prototype/`; the current app is Svelte 5 / SvelteKit 2. The initial control API and real setup/auth gate are installed, with administrator/IP onboarding user-confirmed. Other hosting integrations remain separate preview features; see `SERVER_SETUP.md`.
 
 ## Rendering and state
 

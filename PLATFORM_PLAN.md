@@ -1,6 +1,6 @@
 # Platform implementation plan
 
-The product name is configurable. The current interface is a browser-local prototype; the VPS control plane, agent, authentication, mail transport and execution services are not implemented.
+The product name is configurable. Alpha.3 now has user-confirmed VPS installation, trusted IP HTTPS, real administrator creation and IP onboarding. The constrained status agent and encrypted vault foundation are implemented; application execution, mail and the remaining workspace integrations are previews. `docs/SERVER_SETUP.md` records the completed path and pending host checks.
 
 ## Decisions reflected in the prototype
 

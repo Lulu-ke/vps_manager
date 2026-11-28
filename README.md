@@ -1,10 +1,10 @@
 # VPS management console — SvelteKit
 
-The approved self-hosted VPS management prototype converted to Svelte 5 / SvelteKit 2, retaining its design, local data and workflows. Product branding remains centrally configurable. The interface uses native compiled components, layouts and filesystem page routes; infrastructure operations remain explicitly simulated until the VPS control API and agent are connected.
+The approved self-hosted VPS management prototype converted to Svelte 5 / SvelteKit 2, retaining its design, local data and workflows. Product branding remains centrally configurable. The interface uses native compiled components, layouts and filesystem page routes; the installed server release has real authentication and IP onboarding; application hosting and the other workspace integrations remain explicitly labelled previews.
 
 ## First server setup
 
-The first authenticated installer/control-API slice is now implemented. See [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md) for the supported host profile, live/preview boundaries and verification limits. The actual VPS has not been reached: SSH is blocked from the build workspace.
+The first authenticated installer/control-API slice is now implemented. See [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md) for the supported host profile, live/preview boundaries and verification limits. On 28 November 2026, the user confirmed alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on Ubuntu 26.04.1. The runbook records the commands, resolved issues and remaining verification.
 
 ## Run
 
@@ -73,7 +73,7 @@ Project paths are under /home/portside/projects; stored object paths are under /
 
 All application execution, deployment, database, token, SSL, DNS, GitHub and cron operations are simulations. Database accounts, grants, remote access rules and API keys are browser-local demo metadata. No firewall rules, listening interfaces, certificates, SSH sessions, SQL accounts or privileges are changed. API credentials and file links do not authorize real requests. Example runtime version choices do not verify compatibility with your project. No VPS or external account is connected. The database explorer is a small UI preview, not an installation of phpMyAdmin or pgAdmin. Automatic URLs under apps.example.com and the database endpoint db.example.com are examples, not live endpoints.
 
-Domain records and certificate checks are simulations, not a DNS server or certificate client. IPs in 192.0.2.0/24 and 2001:db8::/32, nameservers under portside.example and all example domains are documentation values. Portside-managed DNS requires authoritative DNS setup and registrar delegation in a real installation. Existing-DNS mode displays suggested records without editing an external provider. A new unassigned domain remains unconnected even after a demo DNS check; choose its destination in Settings before example SSL can become active. The demo does not resolve public DNS, evaluate CAA, check registrar ownership, perform ACME challenges, validate PEM cryptography, or validate wildcard certificates. SSL validity windows are illustrative. No renewal scheduler runs. Real certificate and private key material is not accepted by the custom-certificate preview. A wildcard DNS record alone does not provision a wildcard certificate. Parent domains are explicitly added; the prototype does not guess registrable domains using the last two labels.
+Domain records and certificate checks are simulations, not a DNS server or certificate client. IPs in 192.0.2.0/24 and 2001:db8::/32, nameservers under portside.example and all example domains are documentation values. Portside-managed DNS requires authoritative DNS setup and registrar delegation in a real installation. Existing-DNS mode displays suggested records without editing an external provider. A new unassigned domain remains unconnected even after a demo DNS check; choose its destination in Settings before example SSL can become active. The demo does not resolve public DNS, evaluate CAA, check registrar ownership, perform ACME challenges, validate PEM cryptography, or validate wildcard certificates. SSL validity windows are illustrative. No renewal scheduler runs for these preview domain records; the installed dashboard IP certificate has the separate renewal timer described in the server setup runbook. Real certificate and private key material is not accepted by the custom-certificate preview. A wildcard DNS record alone does not provision a wildcard certificate. Parent domains are explicitly added; the prototype does not guess registrable domains using the last two labels.
 
 Demo metadata, including environment values, is stored unencrypted in browser localStorage. File contents and uploaded screenshots are stored unencrypted in IndexedDB. Use sample data only. Settings → Reset demo restores the initial state. The hosting origin and the standalone file have separate browser storage.
 
@@ -110,7 +110,7 @@ The requested 1 GB RAM / 1 vCPU / 10 GB storage target is illustrated in the UI;
 - `demo-node-backend.zip`: a small Node.js HTTP backend for trying the upload flow.
 - `portside-prototype.html`: standalone export of the same application.
 
-## Priorities before a real VPS installation
+## Priorities before production workloads
 
 1. Backups and tested restore for databases, stored files and platform configuration, with a copy outside the running VPS.
 2. Versioned deployment artifacts, health-gated promotion, rollback, and persistent application data volumes.
@@ -156,7 +156,7 @@ Legacy source checks now distinguish **unverified browser contents** from missin
 
 The file context menu has one View / Edit link opening the dedicated viewer tab, where Edit switches to the editor. The path retains only its bottom underline during editing. Folder-tree collapse persists on desktop and becomes a temporary drawer on narrow screens.
 
-Start with [HANDOFF.md](HANDOFF.md) for agent continuation, [docs/INSTALLATION_FLOW.md](docs/INSTALLATION_FLOW.md) for the real bootstrap requirements, [docs/SVELTE_MIGRATION.md](docs/SVELTE_MIGRATION.md) for the current UI architecture, and [contracts/setup.openapi.json](contracts/setup.openapi.json) for proposed endpoints. The SvelteKit UI conversion is implemented; The initial setup API is implemented but not installed on the VPS; other service integrations remain previews. Run `npm run package:source` to refresh the portable Svelte download.
+Start with [HANDOFF.md](HANDOFF.md) for agent continuation, [docs/INSTALLATION_FLOW.md](docs/INSTALLATION_FLOW.md) for the real bootstrap requirements, [docs/SVELTE_MIGRATION.md](docs/SVELTE_MIGRATION.md) for the current UI architecture, and [contracts/setup.openapi.json](contracts/setup.openapi.json) for proposed endpoints. The SvelteKit conversion and user-confirmed alpha.3 installation/IP onboarding are complete; other service integrations remain previews. Run `npm run package:source` to refresh the portable Svelte download.
 
 See [PLATFORM_PLAN.md](PLATFORM_PLAN.md) for the mail/SSH/AI trust boundaries, Node/Python/PHP parity and the five implementation phases: installer/agent/authentication/secrets; backups/restore; releases/volumes/rollback; enforcement/queues/logging/benchmarking; and permissions/audit/notifications.
 
