@@ -1,5 +1,7 @@
 # Continue here
 
+Active foundation batch: `docs/FOUNDATION_CHECKLIST.md` tracks the user-requested verification, tested backups/restore, recovery/MFA/domains and live metrics. Read it before resuming work; checked local tests and completed VPS operations are recorded separately.
+
 Repository: https://github.com/Lulu-ke/vps_manager. This is the approved SvelteKit console plus the first actual installation/onboarding service. Read `docs/SERVER_SETUP.md` for the current server scope and supported-host installer.
 
 ## Verified installation and access limits
