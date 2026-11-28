@@ -4,7 +4,7 @@ import {createWriteStream} from 'node:fs';
 import {readFileSync,writeFileSync,existsSync,unlinkSync,lstatSync,mkdirSync,readdirSync,statSync,chmodSync,chownSync,rmSync,symlinkSync,renameSync,cpSync} from 'node:fs';
 import {spawn,spawnSync,execFileSync} from 'node:child_process';
 import {createHmac,randomBytes,timingSafeEqual} from 'node:crypto';
-import {join,resolve,dirname,basename} from 'node:path';
+import {join,resolve,dirname,basename,sep} from 'node:path';
 import {isDirectExecution} from './entrypoint.mjs';
 import {detectFromDirectory,planRecipe} from './recipes.mjs';
 
@@ -334,6 +334,87 @@ const operations={
    try{execFileSync('chown',['-R',user+':'+user,resolve(root,values.slug,'volumes')],{timeout:30_000});}
    catch(error){if(process.getuid?.()===0)throw error;}
    return {ok:true,path:target};
+  },
+  async 'files'(values){
+   const allowedRoots=[root,resolve('/srv/vps-manager-storage')];
+   const rootPath=allowedRoots.find(candidate=>values.root&&resolve(String(values.root))===candidate);
+   if(!rootPath)throw new Error('Unknown file root.');
+   if(!existsSync(rootPath))mkdirSync(rootPath,{recursive:true,mode:0o750});
+   const target=resolve(rootPath,String(values.path||'.'));
+   if(target!==rootPath&&!target.startsWith(rootPath+sep))throw new Error('Path escapes the allowed root.');
+   const action=values.action;
+   if(action==='list'){
+    if(!existsSync(target)||!statSync(target).isDirectory())throw new Error('That folder does not exist on the server.');
+    const entries=readdirSync(target,{withFileTypes:true}).slice(0,2000).map(entry=>{
+     const full=join(target,entry.name);
+     let size=0,modified=0;
+     try{const stats=statSync(full);size=stats.size;modified=stats.mtimeMs;}catch{}
+     return {name:entry.name,dir:entry.isDirectory(),size,modified};
+    });
+    entries.sort((a,b)=>a.name.localeCompare(b.name));
+    return {ok:true,entries,root:String(values.root),path:String(values.path||'.')};
+   }
+   if(action==='read'){
+    if(!existsSync(target)||!statSync(target).isFile())throw new Error('That file does not exist on the server.');
+    const stats=statSync(target);
+    if(stats.size>2*1024*1024)throw new Error('Files over 2 MB open read-only in the browser instead; use download.');
+    return {ok:true,content:readFileSync(target,'utf8'),size:stats.size,modified:stats.mtimeMs};
+   }
+   if(action==='write'){
+    if(typeof values.content!=='string'||values.content.length>2*1024*1024)throw new Error('Edits are limited to 2 MB of text.');
+    if(existsSync(target)&&statSync(target).isDirectory())throw new Error('That path is a folder.');
+    mkdirSync(dirname(target),{recursive:true});
+    writeFileSync(target,values.content,{mode:0o640});
+    return {ok:true,path:String(values.path),size:Buffer.byteLength(values.content)};
+   }
+   if(action==='mkdir'){
+    if(!/^[^\0]+$/.test(String(values.path)))throw new Error('Invalid folder name.');
+    mkdirSync(target,{recursive:true,mode:0o750});
+    return {ok:true,path:String(values.path)};
+   }
+   if(action==='rename'||action==='copy'){
+    const destination=resolve(rootPath,String(values.to||''));
+    if(destination!==rootPath&&!destination.startsWith(rootPath+sep))throw new Error('Destination escapes the allowed root.');
+    if(!existsSync(target))throw new Error('That path does not exist on the server.');
+    if(existsSync(destination)&&action==='rename')throw new Error('The destination already exists.');
+    if(action==='rename')renameSync(target,destination);else cpSync(target,destination,{recursive:true});
+    return {ok:true};
+   }
+   if(action==='delete'){
+    if(target===rootPath)throw new Error('The root folder cannot be deleted.');
+    rmSync(target,{recursive:true,force:true});
+    return {ok:true};
+   }
+   if(action==='extract'){
+    if(!existsSync(target)||!statSync(target).isFile())throw new Error('That archive does not exist on the server.');
+    const destination=resolve(rootPath,String(values.to||dirname(String(values.path))));
+    if(destination!==rootPath&&!destination.startsWith(rootPath+sep))throw new Error('Destination escapes the allowed root.');
+    mkdirSync(destination,{recursive:true,mode:0o750});
+    const isTar=/\.(t?gz|tar)$/i.test(String(values.path));
+    const isZip=/\.zip$/i.test(String(values.path));
+    if(!isTar&&!isZip)throw new Error('Only .zip, .tar and .tgz archives extract on the server.');
+    if(isTar){
+     const listing=spawnSync('tar',['-tzf',target],{encoding:'utf8',timeout:60_000,maxBuffer:8*1024*1024});
+     if(listing.status!==0)throw new Error('The archive could not be read.');
+     const names=listing.stdout.split('\n').filter(Boolean);
+     if(names.length>5000)throw new Error('Archives with more than 5000 entries are refused.');
+     for(const name of names)if(name.startsWith('/')||name.split('/').includes('..'))throw new Error('The archive contains unsafe paths and was not extracted.');
+     const result=spawnSync('tar',['-xzf',target,'-C',destination,'--no-same-owner'],{timeout:120_000});
+     if(result.status!==0)throw new Error('Extraction failed on the server.');
+    }else{
+     const staging=join(rootPath,'.extract-'+random(6).toString('hex'));
+     mkdirSync(staging,{recursive:true});
+     try{
+      const result=spawnSync('unzip','-q','-o',target,'-d',staging,{timeout:120_000});
+      if(result.status!==0)throw new Error('Extraction failed on the server (is unzip installed?).');
+      const safeInto=entry=>{const resolvedEntry=resolve(staging,entry);if(!resolvedEntry.startsWith(staging))throw new Error('The archive contains unsafe paths.');};
+      for(const entry of readdirSync(staging))safeInto(entry);
+      for(const entry of readdirSync(staging))renameSync(join(staging,entry),join(destination,entry));
+     }finally{try{rmSync(staging,{recursive:true,force:true});}catch{}}
+    }
+    return {ok:true,extractedTo:resolve(rootPath,String(values.to||dirname(String(values.path)))).slice(rootPath.length+1)||'.'};
+   }
+   throw new Error('Unknown file operation.');
   },
   async 'app.delete'(values){
    if(!SLUG.test(values.slug))throw new Error('Invalid application slug.');

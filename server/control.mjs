@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync} from 'node:fs';
-import {resolve,sep,extname,join} from 'node:path';
+import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {isDirectExecution} from './entrypoint.mjs';
@@ -230,6 +230,30 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const slug=decodeURIComponent(path.split('/')[3]);
      registry.clearGithubLink(slug);
      return send(res,200,{ok:true});
+    }
+    if(path.startsWith('/api/files')){
+     requireSession(req,'owner',true);
+     const workRootPath=resolve(config.workDirectory||'/var/lib/vps-manager-work');
+     const roots=[{id:'apps',label:'Application files',path:workRootPath},{id:'storage',label:'Persistent storage',path:resolve('/srv/vps-manager-storage')}];
+     if(req.method==='GET'&&path==='/api/files/roots')return send(res,200,{roots:roots.map(item=>({id:item.id,label:item.label}))});
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):await body(req,4*1024*1024);
+     const chosen=roots.find(item=>item.id===values.root);
+     if(!chosen)throw fault(400,'unknown_root','Choose a file root.');
+     if(req.method==='GET'&&path==='/api/files/list'||req.method==='GET'&&path==='/api/files/content'||req.method==='GET'&&path==='/api/files/download'){
+      const operation=await workload.call('files',{action:path==='/api/files/list'?'list':path==='/api/files/content'?'read':'read',root:chosen.path,path:values.path||'.'}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
+      if(path==='/api/files/download'){
+       const target=resolve(chosen.path,String(values.path||'.'));
+       res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="'+basename(String(values.path||'file'))+'"','Cache-Control':'no-store'});
+       return res.end(readFileSync(target));
+      }
+      return send(res,200,operation);
+     }
+     if(req.method==='POST'&&path==='/api/files/op'){
+      const result=await workload.call('files',{action:String(values.action||''),root:chosen.path,path:String(values.path||''),to:values.to,content:values.content}).catch(error=>{throw fault(400,'file_operation_failed',error.message);});
+      store.audit('files.operation');
+      return send(res,200,result);
+     }
+     throw fault(404,'not_implemented','This file operation is not connected yet.');
     }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
