@@ -15,6 +15,7 @@ const configPath=()=>process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.js
 export const certPath='/etc/letsencrypt/live/vps-manager-ip/fullchain.pem';
 export function releaseVersion(){try{return JSON.parse(readFileSync(new URL('../release.json',import.meta.url),'utf8')).version;}catch{return 'unknown';}}
 function systemdState(unit,subcommand){try{const result=spawnSync('systemctl',[subcommand,unit],{encoding:'utf8',timeout:5000});return result.stdout?.trim()||'unknown';}catch{return 'unknown';}}
+export function assertRestoreServiceStopped(state=systemdState){if(!['inactive','failed'].includes(state('vps-manager.service','is-active')))throw new Error('Stop the control service before activation: systemctl stop vps-manager.service. Start it after the restore.');}
 function parseArgs(argv){
  const values={},positionals=[];
  for(let index=0;index<argv.length;index++){
@@ -136,6 +137,7 @@ if(isDirectExecution(import.meta.url)){
     process.stdout.write(JSON.stringify({restored:true,...state},null,2)+'\n');
    }else if(sub==='activate'){
     const from=values.from||positionals[0];if(!from)throw new Error('Usage: vps-manager backup activate --from <restored-directory> [--live <live-directory>]');
+    assertRestoreServiceStopped();
     const result=activateRestored({restoredDirectory:from,liveDirectory:values.live||config.dataDirectory});
     const account=serviceAccount();
     try{chownTree(result.live,Number(account[2]),Number(account[3]));}catch(error){console.error('Restored, but ownership fix-up failed:',error.message);}

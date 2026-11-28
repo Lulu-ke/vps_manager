@@ -2,7 +2,7 @@
 
 On 28 November 2026, the user confirmed that **v0.1.0-alpha.3** installed successfully, opened the real administrator creation page, accepted the new administrator, saved server-IP access and reached the homepage. Later the same day, an SSH-capable workspace (host key verified against the recorded fingerprint) confirmed agent authentication with a wrong-key rejection, renewal-timer armament, a successful staging dry-run of certificate renewal, and control/agent restart persistence with the owner, sessions, settings and audit rows intact.
 
-This confirms the initial HTTPS, claim, administrator and IP onboarding path. A separate browser sign-out/sign-in cycle and the actual unattended renewal (due 2026-12-05) are still to be observed on the host.
+Alpha.8 later passed an on-host encrypted backup/verify/isolated-restore roundtrip, independently verified off-host copy, and a first static HTTPS app (`first-app`, nested CSS and no-slash redirect). The owner confirms browser sign-out/sign-in works. Actual unattended renewal (certificate expiry reported as 2026-12-05) and a full host reboot remain unobserved. Alpha.9 adds monitoring/recovery/MFA and is packaged separately; this current environment cannot reach SSH to install it.
 
 ## Verified installation
 
@@ -38,21 +38,21 @@ ssh root@95.211.164.33
 
 Confirm the host key using a trusted fingerprint when connecting for the first time. Enter the SSH password interactively or use your authorized SSH key.
 
-In the VPS shell, download the immutable alpha.8 bootstrap and run it:
+In the VPS shell, download the immutable alpha.9 bootstrap and run it:
 
 ```sh
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.8/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.9/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh &&
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
 
 Replace the IP for another server. To run preflight only, add `--check` to the second command. The bootstrap still downloads/verifies its archive and uses temporary extraction, but preflight-only mode does not install packages or change persistent server configuration.
 
-The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.8) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
+The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.9) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
 
 ```text
-89c4e91a73f65e7d565d8e87d26ea1b37c2e6faa52045061a648b47459fb50ab
+2aa8dd4bf89660db1e3e20dcdc9ef7a193025668f96a77d4de4e2aa1911e68f1
 ```
 
 Releases are checksum-verified; a separate release-signing system is not implemented. Previous release assets stay unchanged.
@@ -74,9 +74,27 @@ Rerunning the installer reuses existing instance configuration, private state an
 1. Open the private HTTPS claim link printed in the terminal within 15 minutes. Keep the raw link out of issues, source, logs and shared screenshots.
 2. Create the administrator with your name, email, password and confirmation. Passwords are hashed on the VPS; the browser removes the claim fragment before exchanging it.
 3. Choose **Use the server IP**, as verified in the completed installation. A custom domain can be requested, but activation remains pending DNS/HTTPS provisioning in this release.
-4. Open the homepage. Future access uses the ordinary dashboard URL and your account. **Settings → Security** provides sign-out; MFA enrollment and account recovery are still pending implementation.
+4. Open the homepage. Future access uses the ordinary dashboard URL and your account. **Settings → Security** provides sign-out; alpha.9 also provides optional authenticator enrollment and recovery codes. Keep MFA off until you choose to enroll and confirm a code.
 
 If a claim expires before an owner exists, run `sudo vps-manager claim` in the VPS terminal for a replacement. This invalidates previous claims. Once an administrator exists, ordinary claim issuance is disabled and cannot replace that account.
+
+## Alpha.9 monitoring and account security
+
+Open **Monitoring** to see the authenticated agent's measured CPU, available memory, root disk, uptime/load and fixed platform service states. Refresh is every five seconds while visible; history is bounded to this visit. A missing CPU interval displays as unknown, and agent failures retain explicitly stale measurements instead of substituting demo values.
+
+In **Settings → Security**, enter your current password and choose **Set up authenticator**. Scan the locally generated QR or copy the manual setup key into your authenticator, then confirm its six-digit code. Enrollment is optional and does not change your account until confirmation. Save the ten one-use recovery codes; the server stores only their digests. Enabling/disabling MFA and replacing codes rotate the current session and revoke other sessions. Disabling/regeneration require your current password and a fresh factor. Password-only sign-in cannot access owner tools while MFA is enabled.
+
+For a lost password, run this **on the VPS as root**:
+
+```sh
+sudo vps-manager recover
+```
+
+Open the private fragment link it prints within 15 minutes. The link works once, creates only a ten-minute password-reset session and preserves the existing owner. After setting a new password, all old sessions are revoked and normal sign-in is required. Existing MFA stays required. If both the authenticator and recovery codes are lost, use `sudo vps-manager recover --reset-mfa` to explicitly authorize clearing MFA during recovery; enroll again afterwards. Creating another recovery link invalidates the previous one. Do not put these links in logs, issues or shared screenshots.
+
+The requested future dashboard hostname is `server.billucsolutions.co.ke`. **Keep server-IP access active**: the owner wants to configure the hostname manually while observing. Alpha.9 does not change DNS, request its certificate or switch origins.
+
+This workspace's direct SSH probe currently returns `Network is unreachable`, so the alpha.9 upgrade is an operator step. Earlier host checks remain valid evidence. After the upgrade, run `vps-manager health`, confirm the setup status remains `ready`, then review Monitoring/Security. Do not recreate the owner or generate a recovery link merely to verify an upgrade.
 
 ## Installed layout
 
@@ -112,7 +130,7 @@ openssl x509 -in /etc/letsencrypt/live/vps-manager-ip/fullchain.pem -noout -date
 
 After onboarding, the setup API should report `state: ready`. The renewal timer checks every four hours, and its successful deploy hook validates/reloads nginx. Timer enablement was observed; a later renewal and expiry alerts have not been verified. Certificate expiry alerts are not implemented in the dashboard.
 
-Next verification should include sign-out/sign-in and a planned service restart/reboot followed by sign-in. Record these results separately; reaching the homepage does not establish them. Diagnostics are available with `systemctl status` and `journalctl` for `vps-manager.service` and `vps-manager-agent.service`.
+Sign-out/sign-in and planned control/agent restarts are confirmed separately. Next host checks: upgrade to alpha.9, open measured Monitoring/Security, and a planned full reboot followed by sign-in. Record actual unattended renewal separately from the successful staging dry-run. Diagnostics are available with `systemctl status` and `journalctl` for `vps-manager.service` and `vps-manager-agent.service`.
 
 ## Backups and application deployment
 
@@ -122,11 +140,12 @@ The control database and its matching vault key are the private state. Alpha.8 p
 vps-manager backup create --output /root/control-state.vpsbak --passphrase-file /root/backup.passphrase
 vps-manager backup verify /root/control-state.vpsbak --passphrase-file /root/backup.passphrase
 vps-manager backup restore /root/control-state.vpsbak --into /var/lib/vps-manager-restored --passphrase-file /root/backup.passphrase
+systemctl stop vps-manager.service
 vps-manager backup activate --from /var/lib/vps-manager-restored
-systemctl restart vps-manager.service vps-manager-agent.service
+systemctl start vps-manager.service
 ```
 
-The package is AES-256-GCM sealed with a scrypt-derived key and contains a consistent SQLite snapshot (`VACUUM INTO` from a read-only connection), the matching vault key and the instance configuration. Wrong passphrases and tampered packages fail closed. Restore goes into an empty, isolated directory; activation moves the previous live state to a timestamped sibling instead of deleting it and fixes ownership. Keep an off-host copy of both the package and the passphrase; neither can be reconstructed on the server.
+The package is AES-256-GCM sealed with a scrypt-derived key and contains a consistent SQLite snapshot (`VACUUM INTO` from a read-only connection), the matching vault key and the instance configuration. Wrong passphrases and tampered packages fail closed. Restore goes into an empty, isolated directory; activation moves the previous live state to a timestamped sibling instead of deleting it and fixes ownership. Alpha.9 refuses activation unless the control service is stopped; it revokes restored sessions, claims, recovery links and pending MFA enrollment while retaining confirmed MFA. Sign in afresh afterwards. Restoring an older snapshot also restores its MFA recovery-code set: replace those codes after restoration using your current password and a valid factor. Keep an off-host copy of both the package and the passphrase; neither can be reconstructed on the server.
 
 Static application deployment (alpha.8): a bundle is a folder with `index.html`; nginx serves it at `https://<server-ip>/apps/<slug>/` straight from `/var/lib/vps-manager-apps`. Deploy from the dashboard's Deployments page or from the terminal:
 
@@ -142,13 +161,13 @@ Bundles are limited to 8 MB and 400 files, reject traversal/hidden paths, and ke
 - **Alpha.1 rejected Ubuntu 26.04:** its OS allowlist covered only earlier profiles. Alpha.2 added 26.04/point-release acceptance with tests that retain rejection of unreviewed releases.
 - **Alpha.2 reached HTTPS but returned 502:** the main-module comparison used the `current` symlink path while Node resolved the module URL to its physical release. Both services exited without starting. Alpha.3 resolves both paths and adds startup/import regression tests. The user then confirmed successful onboarding.
 
-Use the alpha.8 bootstrap for this installation. Already-created certificates and configuration are retained during the correction; no state reset was performed.
+Use the alpha.9 bootstrap for the next upgrade; alpha.8 is the last host-observed release. Already-created certificates and configuration are retained during the correction; no state reset was performed.
 
 ## Live and preview boundaries
 
-Live: trusted IP HTTPS, claim exchange, first administrator, server-side authentication/session handling, IP onboarding and dashboard-address preferences. Alpha.8 adds the visible account sign-out (profile → Account → Sign out), the `vps-manager health` operator command, encrypted backup/verify/restore with activation guards, and static application deployment under `/apps/`. The authenticated status-agent endpoint is implemented; successful restore and unattended renewal still await host observation.
+Observed on the host through alpha.8: trusted IP HTTPS, claim/admin/IP onboarding, real sign-in/out, authenticated agent, health CLI, encrypted backup/verify/isolated restore and first static HTTPS app. Staging renewal rehearsal and service restarts passed. Actual unattended renewal remains unobserved. Alpha.9 implements measured Monitoring and optional MFA/recovery; host installation/observation is still pending.
 
-The other workspace tools remain explicitly labelled previews: databases, application DNS/SSL, mail, cron execution, server filesystem access, terminal and AI integrations are not connected. Static-bundle deployment to `/apps/<slug>/` is live; Git-based and process-based application deployment is still preview. Browser-local ZIP/file/editing and RSA operations continue to work without executing uploaded project code. Custom dashboard-domain activation, MFA and account recovery are not available yet.
+The other workspace tools remain explicitly labelled previews: databases, application DNS/SSL, mail, cron execution, server filesystem access, terminal and AI integrations are not connected. Static-bundle deployment to `/apps/<slug>/` is live; Git-based and process-based application deployment is still preview. Browser-local ZIP/file/editing and RSA operations continue to work without executing uploaded project code. Custom dashboard-domain activation remains pending. Alpha.9 adds optional MFA and root-authorized recovery; it does not activate any hostname.
 
 ## Development
 
@@ -162,4 +181,4 @@ npm run package:release
 
 Default `dev`/`build` retain the approved demo; `build:server` enables the real auth gate and settings. The Node control service serves the static build and API without a Svelte SSR process. Runtime dependencies are Node built-ins, including SQLite and Argon2.
 
-Alpha.3 passed all 11 server/installer tests, including symlink entrypoints, API security/persistence, encrypted storage and agent replay protection. Alpha.8 extends the suite to 20 server tests: control-service restart persistence, the operator health command, encrypted backup/verify/restore with tamper rejection, and bundle install/listing through the control API. Native Svelte tests exercise the real account/address/login forms, the visible account sign-out and a real folder deployment through the API. Agent-protocol tests use loopback because this workspace prohibits Unix-socket binds. Full device/browser layout QA and the minimum-resource benchmark remain outstanding.
+Alpha.9 passes `npm test`, including reference workflows, OpenSSL credential interoperability, normalized parity across 42 native prototype screens, native setup/login/MFA/recovery/static-deploy/monitoring tests through the real API, and 31 server tests. The latter cover migration from alpha.8, restart/reopen persistence, one-use/expiry/replay/concurrency, MFA throttles, restricted-session denials, Origin/CSRF, backup activation and agent failures. `npm run check` reports zero errors/warnings. Agent protocol tests use loopback transport; automated results do not substitute for on-host/device verification. Full browser layout QA and the minimum-resource benchmark remain outstanding.

@@ -1,86 +1,87 @@
 # Continue here
 
-Latest owner direction: finish live monitoring, then recovery/optional MFA. `docs/FIVE_RUN_DELIVERY_PLAN.md` defines the remaining five runs, with all core deployments, File manager, databases and application domains/SSL completed end to end in Run 1. Keep dashboard IP active; `server.billucsolutions.co.ke` is reserved for manual setup by the owner. Sign-out/sign-in is now owner-confirmed.
+Updated 28 November 2026. Repository: https://github.com/Lulu-ke/vps_manager.
 
-Active foundation batch: `docs/FOUNDATION_CHECKLIST.md` tracks the user-requested verification, tested backups/restore, recovery/MFA/domains and live metrics. Read it before resuming work; checked local tests and completed VPS operations are recorded separately.
+## Current owner direction
 
-Repository: https://github.com/Lulu-ke/vps_manager. This is the approved SvelteKit console plus the first actual installation/onboarding service. Read `docs/SERVER_SETUP.md` for the current server scope and supported-host installer.
+- Finish **live monitoring-page wiring, then account recovery and optional MFA**. Both are implemented and tested for alpha.9; the installed/observed VPS baseline is still alpha.8 until an authorized operator applies the upgrade.
+- Sign-out/sign-in is owner-confirmed. Preserve the existing owner, configuration, vault, backups and `/apps/first-app/`.
+- Keep the dashboard at **https://95.211.164.33/**. Reserved future hostname: **server.billucsolutions.co.ke**. The owner wants to configure it manually while observing. Do not edit DNS, request that certificate, or change the active origin automatically.
+- After this foundation batch, follow **[docs/FIVE_RUN_DELIVERY_PLAN.md](docs/FIVE_RUN_DELIVERY_PLAN.md)**. Run 1 completes all core deployment sources, GitHub integration, real File manager, databases and application domains/SSL end to end. Each run has explicit completion gates; a run may continue across checkpoints rather than mislabel unfinished work complete.
 
-## Verified installation and access limits
+Read `AGENTS.md`, `docs/FOUNDATION_CHECKLIST.md` and `docs/SERVER_SETUP.md` before changes.
 
-On 28 November 2026, the user confirmed that alpha.3 worked: the real administrator creation page opened, they created the administrator, selected server-IP access and reached the homepage at `https://95.211.164.33/`. This is user-confirmed installation and onboarding evidence, not a browser session inspected by this workspace. No administrator identity or credential is recorded here.
+## Checkpoints and evidence
 
-The user ran the installer through their own SSH terminal. Since 28 November 2026 the build workspace also has direct SSH access: the user supplied credentials explicitly, and the connection verifies the host key against the ED25519 fingerprint below before authenticating. Reported host: Ubuntu 26.04.1 LTS, x86_64, kernel 7.0.0-43, 5,920 MiB RAM and a 98.33 GB root filesystem.
+| Checkpoint | Evidence and limits |
+| --- | --- |
+| Alpha.3 initial installation | Owner confirmed admin creation, IP selection and homepage. OS Ubuntu 26.04.1 x86_64, kernel 7.0.0-43; 5,920 MiB RAM, 98.33 GB root filesystem. |
+| Alpha.4 health/persistence | Earlier authorized SSH session verified host key, authenticated agent plus wrong-key rejection, enabled/active four-hour renewal timer, successful **staging dry-run** renewal, and control/agent restart preserving owner, sessions, ready state and audit rows. Actual unattended renewal and full host reboot remain unobserved. |
+| Alpha.8 baseline, `cab92f2` | Host backup create → verify → isolated restore passed, wrong passphrase rejected, off-host package/passphrase copy independently verified, host artifacts cleaned, live state not replaced. `first-app` served over HTTPS with nested CSS and no-slash redirect. Owner separately confirms browser sign-out/sign-in. |
+| Five-run plan, `59428cb` | Preserves the baseline and defines complete vertical integrations with acceptance checks. |
+| Live monitoring, `c9e5e6d` | Five-second authenticated polling, real CPU-time deltas/available memory/disk/uptime, fixed-unit systemd state, bounded visit history, loading/error/stale states and cleanup. Automated metric and native UI tests pass. |
+| Recovery/MFA, `8954b90` | Root-issued expiring recovery, native password reset, optional TOTP enrollment/confirmation, local QR, encrypted seed, digest-only one-use codes, replay protection, restricted second-factor session, authenticated disable/regeneration. Server and native UI/API tests pass. Pushed to `main` at the owner's request. |
+| Alpha.9 hardening/release | Restore activation requires the control service stopped and invalidates restored sessions/claims/recovery grants/pending enrollment. Preserves enrolled MFA and the prior live directory. API contract/runbooks updated. See release command and verification below. |
 
-Host checks completed on 28 November 2026 from that SSH session: the release's own `agentStatus` call authenticated against the installed agent socket and returned live metrics (a deliberately wrong key was rejected), the renewal timer is armed on its four-hour cadence, `certbot renew --dry-run` succeeded against the staging CA with no renewal failures, and a planned `systemctl restart` of the control and agent services preserved the owner, owner session, `ready` state and audit rows with `/api/setup/status` returning `ready` afterwards. Alpha.1's OS rejection was fixed in alpha.2. Alpha.2's silent service exit through the `current` symlink was reproduced and fixed in alpha.3 by resolving main-module paths in `server/entrypoint.mjs`. Alpha.4 added the `vps-manager health` operator command and the automated restart-persistence test. Alpha.8 adds the visible account sign-out (profile → Account → Sign out with real session revocation), encrypted operator backups (`vps-manager backup create|verify|restore|activate`, AES-256-GCM, tamper-rejecting, activation guards that preserve the previous state) and the first static application deployment path (dashboard Deployments panel or `vps-manager app deploy`, served by nginx at `/apps/<slug>/` with atomic release symlink swaps).
+No new owner was created on the VPS and MFA was not enabled for the owner's account by this workspace.
 
-The owner has separately confirmed sign-out/sign-in from their browser. Remaining host checks: observing the actual unattended renewal when the certificate approaches expiry (2026-12-05). An operator reboot-persistence check is also still open. Do not infer those checks or full device-layout QA from reaching the homepage. Do not repeat first-owner setup or reset installed state. Do not route SSH through another runner to circumvent this workspace restriction.
+## Access and deployment status
 
-Read `docs/SERVER_SETUP.md` for the reproducible install/onboarding runbook, file layout, checks, resolved issues and live/preview boundaries.
+Earlier workspace/agent SSH checks above are retained as completed evidence. **This current execution environment's direct TCP probe to 95.211.164.33:22 returns `[Errno 101] Network is unreachable`** (28 November 2026); it could not install alpha.9 or inspect the owner's current browser. Do not replace the earlier evidence with a blanket statement that SSH never worked. Do not route through another remote runner to bypass restrictions.
 
-The private review site is the previously published UI at https://portside-vps-console.spiritedghat4.chatgpt.site. It has not been changed into the live server installation. The user-owned GitHub repository is the deployment source for the new server release.
+User-supplied ED25519 host fingerprint: `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`. Verify it before authentication when an authorized SSH-capable environment is available. Credentials remain outside this repository; never print them, copy them into handoff, or request the administrator password for diagnostics.
 
-Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.8. It preserves Ubuntu 26.04 support and adds the account sign-out UI, the operator health command, encrypted backup/restore and static application deployment. Install/upgrade with the command in `docs/SERVER_SETUP.md`; rerunning the installer keeps existing configuration, state and certificates, migrates the config to include `appsDirectory`, adds the nginx `/apps/` location and only moves the `current` symlink. Previous release assets stay unchanged.
+Release/runbook: [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md). The immutable bootstrap preserves existing state/certificates and adds/migrates fields without reopening onboarding. After applying alpha.9, run `vps-manager health`, confirm `state: ready`, review Monitoring, sign out/in and optionally enroll MFA from **Settings → Security**. Recovery tests use fixtures; do not intentionally lock the real owner out to demonstrate them. A root recovery link should be issued only when the owner needs it and kept private.
 
-The user-provided SSH ED25519 fingerprint is `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`; verify it when establishing an authorized connection.
+The private review site https://portside-vps-console.spiritedghat4.chatgpt.site remains the previous prototype publication. It is not the live VPS and was not republished in this batch.
 
-## Implemented first slice
+## Code map and boundaries
 
-- `server/control.mjs`: static UI/API service, atomic claim exchange, first owner, real authentication/session rotation, origin/CSRF checks, sign-in/out, pending dashboard address and authenticated agent status.
-- `server/store.mjs`: private SQLite metadata, digest-only claims/sessions, Argon2id, rate limits, bounded audit metadata and an AES-256-GCM vault foundation with a separate key. Missing keys fail closed.
-- `server/agent.mjs`: separately authenticated status-only agent, protected Unix socket, HMAC timestamp/nonces and replay checks. It is unprivileged and has no shell/Docker/filesystem-mutation operations.
-- `server/cli.mjs`: root-authorized local claim issuance; drops to the service user for database access. Issuance stops once an owner exists. Account recovery remains unimplemented.
-- `installer/`: dedicated-host preflight/install, private systemd services, nginx, trusted short-lived IP HTTPS and renewal timer/hook. Runtime files stay outside deployment/media roots.
-- `src/lib/live/`: actual Svelte setup/sign-in/password/address forms and server/security settings. Auth/session state is in memory and secure cookies, never localStorage flags.
+| Area | Source / behavior |
+| --- | --- |
+| Control API | `server/control.mjs`: claim/owner/auth, session-kind enforcement, Origin/CSRF, pending dashboard address, authenticated status and static bundle API |
+| State/secrets | `server/store.mjs`: SQLite migration retaining alpha.8 owner/sessions, Argon2id, persisted throttles, bounded audit, AES-GCM vault with separate key |
+| Account security | `server/security.mjs`: encrypted TOTP, RFC-vector-tested codes, replay counters, digested one-time codes and root-only recovery issuance |
+| Agent and measurements | `server/agent.mjs`, `server/metrics.mjs`: independent HMAC/nonces/replay protection, Unix socket, unprivileged read-only status; fixed systemd unit queries, no shell operation |
+| Operator CLI | `server/cli.mjs`: root-only claim/recover/health/backup/app commands; service-user DB writes for claim/recovery/deploy |
+| Backups | `server/backup.mjs`: consistent SQLite snapshot plus matching key/config, encrypted sealed manifest, wrong-passphrase/tamper rejection, isolated restore and stopped-service activation preserving previous state |
+| Initial static hosting | `server/apps.mjs`: validated 8 MB / 400-file bundles, immutable releases, atomic current symlink, nginx `/apps/<slug>/`; an initial proof, not the complete hosting engine |
+| Live native UI | `src/lib/live/`: ServerGate, Monitoring, Security, ServerSettings, Deployments, SecretField and API client |
+| Token bootstrap | `src/app.html`: capture and remove claim/recovery fragment before routing; temporary in-memory symbol deleted on exchange |
+| Pages/shell | `src/routes/**/+page.svelte`, `src/routes/+layout.svelte`, `src/lib/components/` |
+| Approved design/runtime | `src/lib/styles.css`, `src/lib/runtime/`, `src/lib/models/`, `src/lib/features/` |
+| Branding | `src/lib/models/config.js` / injected PlatformBrand and root-managed instance configuration |
+| Install/contract | `installer/`, `contracts/setup.openapi.json`, `docs/INSTALLATION_FLOW.md` |
+| Frozen reference | `prototype/`; migration provenance in `scripts/migration/component-map.json` |
 
-Native account/address forms preserve the approved onboarding layout. Default demo builds remain unchanged. `npm run build:server` enables the real gate. The live build retains explicit preview labels for all unconnected workspace tools and uses separate browser-local preview storage. It shows the authenticated owner identity without treating that display state as authority.
+Default builds retain the approved demo. `build:server` enables real authentication plus the live components. Other tools remain explicitly labelled previews. GitHub/ZIP/process deployments, actual server File manager, databases, application DNS/SSL, mail, schedules, terminal and assistant actions still require their integrations. phpMyAdmin/pgAdmin remain protected-in-design, new-tab **previews** until Run 1 installs actual services.
 
-Custom dashboard domains are saved as pending requests. IP remains the sole active origin; automatic domain verification/provisioning is not implemented. MFA enrollment is unavailable. Application deployment, databases, DNS/SSL, mail, cron execution, terminal and AI integrations remain previews. Browser file bytes, ZIPs, editing and RSA operations still work locally, without executing project code.
+Establish separate application/control origins in Run 1 **before serving untrusted application JavaScript**. The initial same-origin `/apps/` proof must not become a way to call the owner's control API. Uploaded code must never execute in the control process. Preserve the approved ZIP/folder/GitHub UX and multi-language evidence rather than treating browser flags as authority.
 
-## Develop and verify
+## Develop, verify and package
 
-Use Node.js 24.22.3 (24.7+ native Argon2 is required), npm and OpenSSL.
+Use Node.js 24.22.3 (24.7+ native Argon2), npm and OpenSSL.
 
 ```sh
 npm ci
-npm run dev
 npm run check
 npm test
+npm run package:source
 npm run build:server
 npm run package:release
 ```
 
-`npm test` includes frozen reference workflows, OpenSSL interoperability, compiled native Svelte page/form parity and real API negative/security/persistence tests. The native live forms are exercised through the real API with an in-memory cookie jar. All pass; Svelte check has zero errors/warnings and the server build succeeds.
+Alpha.9 checks: `npm test` passes frozen-reference workflows, OpenSSL interoperability, exact normalized parity across 42 native prototype screens, native setup/login/MFA/recovery/static-deploy/monitoring tests through the real API, and **31 server tests**. The suite includes migration/reopen, replay/expiry/one-use/concurrency, throttling, Origin/CSRF, backup activation and service-failure cases. `npm run check` has zero errors/warnings. Server build/archive verified; alpha.9 checksum is pinned in the bootstrap. Optional real-browser checking was attempted but no usable Chromium binary was available; no browser pass is claimed.
 
-Agent HMAC tests use loopback transport: Unix-socket binds are prohibited in this workspace. User output and confirmation verify OS preflight, package/runtime installation, nginx syntax, IP certificate issuance and end-to-end administrator/IP onboarding. A separate agent-status response, renewal execution, restart persistence and full browser/device layout QA still need verification. The managed browser preview was unavailable. The 1 GB / 1 vCPU / 10 GB target has not been benchmarked.
+The DOM harness does not establish pixel parity, real IndexedDB behavior or phone/tablet/desktop layout. Full browser/device QA and the 1 vCPU / 1 GB / 10 GB benchmark remain open. Agent-protocol tests use loopback transport; test results are not host integration evidence.
 
-`npm run package:source` refreshes the portable source ZIP. `scripts/package-release.py` creates the prebuilt server release from `build/`, `server/` and `installer/`, with a file integrity manifest; source ZIPs and the standalone prototype are excluded. `installer/bootstrap.sh` verifies an exact archive SHA-256 before extraction. The bootstrap is excluded from its own archive to avoid circular hashes. If changing release code, create a new release/version/hash and update the bootstrap rather than silently replacing a published artifact. Releases are checksummed; separate cryptographic release signing is not implemented.
+Do not rerun `scripts/migration/convert.mjs`: it overwrites extracted components/controllers. Edit current source. Preserve compact listings, secondary menus, collapsible navigation, contextual help, 50/50 deployment preview on wide panels and stacked mobile layout. Preserve dedicated file-editor/mailbox/log/access routes and legacy deep links.
 
-## Preserved interface source
+Regenerate the portable source ZIP before the final build. `scripts/package-release.py` packages server/installer/prebuilt UI with a per-file manifest, excluding source ZIPs, prototype HTML and bootstrap. `installer/bootstrap.sh` pins the exact archive checksum. Publish a **new immutable version/hash**, never replace an old release asset. Separate release signing and automatic platform rollback are not yet implemented.
 
-| Area | Source |
-| --- | --- |
-| Claim bootstrap, shell and route lifecycle | `src/app.html`, `src/routes/+layout.svelte`, `src/lib/components/AppShell.svelte` |
-| Filesystem page routes | `src/routes/**/+page.svelte` |
-| Existing preview adapters/store | `src/lib/runtime/` |
-| Native compiled views | `src/lib/components/` |
-| Existing feature rules/controllers | `src/lib/models/`, `src/lib/features/` |
-| Approved typography/layout | `src/lib/styles.css` |
-| Branding | `src/lib/models/config.js`, live root-managed instance configuration |
-| Separate-tab database tools | `DatabaseTool.svelte`; actual administration services are not installed |
-| Frozen approved reference | `prototype/` |
-| Positional-prop expression map | `scripts/migration/component-map.json` |
+## Next agent's first actions
 
-The original markup/styles, compact listings, collapsible navigation, contextual help, 50/50 deployment preview, focused mailbox view and all reference workflows remain. SvelteKit hash routes preserve old deep links; claims are captured/removed before routing. `Value.svelte` renders compiled component descriptors, arrays and text. Raw markup is restricted to trusted static icons and escaped syntax tokens. Controllers/models retain the tested JavaScript rules; layout/runtime/routes use TypeScript.
-
-Edit current source directly. The one-time migration utility overwrites extracted controllers/components and is not a normal build step. Original same-origin demo storage IDs remain unchanged; the live installation isolates preview state. Never migrate browser-demo flags, claims, credentials or API tokens into production authentication.
-
-## Next implementation order
-
-1. ~~Verify sign-out/sign-in, control/agent health, renewal timer and session/owner persistence across a planned service restart/reboot through an authorized SSH-capable environment.~~ Agent status (with wrong-key rejection), renewal-timer state, staging dry-run renewal and service-restart persistence are confirmed (2026-11-28). Still open: the sign-out/sign-in cycle from the administrator's browser and a planned host reboot.
-2. ~~Add consistent backups and a tested restore of control state and the matching vault key.~~ Implemented in alpha.8 (`server/backup.mjs` + CLI); host-side create/verify/restore and the off-host copy are the remaining operator steps. Next: account recovery and optional MFA.
-3. Connect real server measurements/service health to the dashboard and implement custom dashboard-domain DNS/HTTPS activation while retaining IP access.
-4. Build the first actual deployment path: ZIP or existing folder → constrained container build → health check → temporary application URL, runtime/deployment logs and lifecycle controls. Add GitHub/webhook auto-deployment after that works.
-5. Continue database/file/storage integration, releases/rollback/volumes, resource enforcement, queues/log retention and audit/permissions/notifications. Benchmark the 1 GB target separately from the larger working VPS.
-
-No passwords, raw claims, tokens, private keys or live environment values belong in source, fixtures, release assets or documentation. Backups need the matching database and vault key as well as agent/config/certificate state. See `docs/INSTALLATION_FLOW.md`, `contracts/setup.openapi.json` and `PLATFORM_PLAN.md` for remaining contracts and phases.
+1. Pull `main`; compare installed release to the published version without resetting state. If alpha.9 is not installed, apply the runbook command from an authorized environment and record actual host evidence.
+2. Verify measured monitoring and security availability on that release. MFA remains opt-in; keep IP active. Observe unattended renewal when due (certificate expiry reported as 5 December 2026); a planned host reboot check remains pending.
+3. Start **Run 1** from `docs/FIVE_RUN_DELIVERY_PLAN.md`, beginning with app/control origin isolation, the constrained workload agent/queue and real durable registry. Complete all source, file, database and domain acceptance paths before closing the run.
+4. Commit tested checkpoints and update the checklist/evidence before context ends. No secrets, raw claims/recovery links, session cookies or private backup material belong in source, release assets or logs.

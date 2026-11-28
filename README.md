@@ -1,10 +1,10 @@
 # VPS management console — SvelteKit
 
-The approved self-hosted VPS management prototype converted to Svelte 5 / SvelteKit 2, retaining its design, local data and workflows. Product branding remains centrally configurable. The interface uses native compiled components, layouts and filesystem page routes; the installed server release has real authentication and IP onboarding; application hosting and the other workspace integrations remain explicitly labelled previews.
+The approved self-hosted VPS management prototype converted to Svelte 5 / SvelteKit 2, retaining its design, local data and workflows. Product branding remains centrally configurable. The interface uses native compiled components, layouts and filesystem page routes; the installed alpha.8 baseline has real authentication, IP onboarding, encrypted control-state backup/restore and initial static hosting. Alpha.9 adds live monitoring and optional MFA/recovery; the other workspace integrations remain explicitly labelled previews.
 
 ## First server setup
 
-The first authenticated installer/control-API slice is now implemented. See [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md) for the supported host profile, live/preview boundaries and verification limits. On 28 November 2026, the user confirmed alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on Ubuntu 26.04.1. The runbook records the commands, resolved issues and remaining verification.
+The first authenticated installer/control-API slice is now implemented. See [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md) for the supported host profile, live/preview boundaries and verification limits. On 28 November 2026, the user confirmed alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on Ubuntu 26.04.1. The runbook records the commands, resolved issues and remaining verification. [HANDOFF.md](HANDOFF.md) records the alpha.8 host evidence and alpha.9 implementation. [docs/FIVE_RUN_DELIVERY_PLAN.md](docs/FIVE_RUN_DELIVERY_PLAN.md) organizes the remaining platform into five complete delivery runs.
 
 ## Run
 

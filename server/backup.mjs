@@ -1,7 +1,7 @@
 import {createCipheriv,createDecipheriv,createHash,randomBytes,scryptSync} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {existsSync,mkdtempSync,mkdirSync,readFileSync,readdirSync,renameSync,rmSync,chmodSync,writeFileSync,statSync} from 'node:fs';
-import {join,resolve} from 'node:path';
+import {join,resolve,sep} from 'node:path';
 
 const MAGIC='VPSMANAGER-BACKUP-1\n';
 const KDF={N:1<<15,r:8,p:1,keyLength:32};
@@ -132,11 +132,23 @@ export function restoreBackup({packagePath,passphrase,targetDirectory}={}){
 /** Swap an isolated restored directory into the live location, preserving the previous state. */
 export function activateRestored({restoredDirectory,liveDirectory='/var/lib/vps-manager',now=Date.now}={}){
  const restored=resolve(restoredDirectory),live=resolve(liveDirectory);
- if(restored===live)throw new Error('Restored directory is already the live directory.');
+ if(restored===live||restored.startsWith(live+sep)||live.startsWith(restored+sep))throw new Error('Live and restored directories must be separate, non-nested paths.');
  if(!existsSync(join(restored,'control.sqlite'))||!existsSync(join(restored,'vault.key')))throw new Error('Restored directory is incomplete; activate refused.');
+ if(!inspectRestored(restored).owner)throw new Error('The restored database has no administrator; activate refused.');
  let previous=null;
- if(existsSync(live)){previous=live+'.previous-'+new Date(now()).toISOString().replace(/[:.]/g,'-');renameSync(live,previous);}
- renameSync(restored,live);
+ if(existsSync(live)){previous=live+'.previous-'+new Date(now()).toISOString().replace(/[:.]/g,'-');if(existsSync(previous))throw new Error('Previous-state directory already exists; activate refused.');}
+ // A point-in-time restore must not revive browser sessions or one-time recovery links.
+ // Keep the enrolled factor encrypted and active; discard only pending enrollment.
+ const db=new DatabaseSync(join(restored,'control.sqlite'));
+ try{
+  db.exec('BEGIN IMMEDIATE; DELETE FROM sessions; DELETE FROM claims;');
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='owner_recovery'").get())db.exec('DELETE FROM owner_recovery');
+  if(db.prepare("SELECT 1 FROM sqlite_master WHERE name='owner_security'").get())db.exec('UPDATE owner_security SET pending_expires=0');
+  db.exec("DELETE FROM secrets WHERE id='auth.totp.pending'");
+  db.prepare('INSERT INTO audit(event,at) VALUES(?,?)').run('backup.activated_sessions_revoked',now());db.exec('COMMIT');
+ }catch(error){db.exec('ROLLBACK');throw error;}finally{db.close();}
+ if(previous)renameSync(live,previous);
+ try{renameSync(restored,live);}catch(error){if(previous)renameSync(previous,live);throw error;}
  chmodSync(live,0o700);
- return {activated:true,live,previous};
+ return {activated:true,live,previous,sessionsRevoked:true};
 }

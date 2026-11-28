@@ -197,4 +197,4 @@ if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --re
  exit 1
 fi
 vps-manager claim
-printf '\nInstalled %s. Application/database/mail execution is not connected in this first release.\n' "$release_id"
+printf '\nInstalled %s. Monitoring and Security are connected; process/database/mail tools remain previews.\n' "$release_id"

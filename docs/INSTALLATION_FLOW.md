@@ -11,16 +11,16 @@ Status: the initial control API, real Svelte onboarding and installer are implem
 5. The user enters their name, administrator email, password and confirmation.
 6. The user keeps IP access or supplies a custom dashboard domain. The dashboard then opens.
 
-MFA remains optional in the design; enrollment is not implemented yet. The dashboard domain remains editable under Settings → Server. Applications, databases, mail and optional services are configured from the dashboard rather than added as installation steps.
+MFA remains optional. Alpha.9 implements authenticator enrollment/confirmation, one-time recovery codes and second-factor sign-in in Security settings; installation on the current VPS is a separate verification step. The dashboard domain remains editable under Settings → Server. Applications, databases, mail and optional services are configured from the dashboard rather than added as installation steps.
 
 ## Installer responsibilities
 
 - Discover the supported OS/architecture, public IP, existing services, ports, disk, memory and Docker compatibility. The 1 vCPU / 1 GB RAM / 10 GB disk requirement is a target to benchmark, not a passed preflight today.
-- Install a pinned, checksum-verified release, preserve existing configuration/state, and make failures resumable. The working immutable alpha.3 command is documented in `SERVER_SETUP.md`; separate release signing and automated rollback remain future work.
+- Install a pinned, checksum-verified release, preserve existing configuration/state, and make failures resumable. The immutable release command is documented in `SERVER_SETUP.md`; separate release signing and automated rollback remain future work.
 - Run the API with limited privileges and expose bounded operations through the authenticated agent. Use a protected local socket or separately authenticated transport; the browser has no Docker socket or root credential.
 - Provision the IP certificate, renewal, retry/monitoring and graceful reverse-proxy reload before showing a usable claim link. Store certificate keys outside File manager/storage roots.
 - Mint 32 random bytes for the claim; retain a digest, installation ID, creation/expiry and consumption state server-side. The implemented defaults are a 15-minute link and a 30-minute restricted setup session.
-- Print the raw link only to the requesting terminal. Redact claim request bodies and token material from access/application/service logs. A recovery command can mint a replacement only while the server remains unclaimed.
+- Print the raw link only to the requesting terminal. Redact claim request bodies and token material from access/application/service logs. The `claim` command can mint a replacement only while the server remains unclaimed.
 - Once an owner exists, ordinary claim issuance is disabled. Account recovery is a separate explicit root/operator procedure and must not silently create a second owner.
 
 ## Trusted HTTPS for the server IP
@@ -49,7 +49,7 @@ Keep working IP access while DNS or HTTPS is pending or fails. Activate the cust
 
 ## Proposed endpoints
 
-`contracts/setup.openapi.json` describes the first integration slice. The initial endpoints are implemented in `server/control.mjs`; the domain remains pending and MFA enrollment is unavailable. Claim exchange uses a restricted setup cookie; owner creation rotates into the owner cookie. Address selection and finish use owner authorization. Server settings reuse the dashboard-address contract. The backend, rather than client routing, enforces all state transitions.
+`contracts/setup.openapi.json` describes the first integration slice. The initial endpoints are implemented in `server/control.mjs`; the domain remains pending; alpha.9 implements optional MFA and root-authorized recovery. Claim exchange uses a restricted setup cookie; owner creation rotates into the owner cookie. Address selection and finish use owner authorization. Server settings reuse the dashboard-address contract. The backend, rather than client routing, enforces all state transitions.
 
 ## Acceptance checks for the real implementation
 
@@ -69,3 +69,9 @@ Keep working IP access while DNS or HTTPS is pending or fails. Activate the cust
 - [OWASP: one-time token practices](https://cheatsheetseries.owasp.org/cheatsheets/Forgot_Password_Cheat_Sheet.html) — applied here by analogy to bootstrap tokens.
 - [OWASP: password storage](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html)
 - [OWASP: session management](https://cheatsheetseries.owasp.org/cheatsheets/Session_Management_Cheat_Sheet.html)
+
+## Existing-owner recovery and optional MFA (alpha.9)
+
+`sudo vps-manager recover` issues a private 15-minute one-use link for the existing owner. The bootstrap strips `#recover=<token>` before routing; the exchange grants only a ten-minute password-reset session. A successful reset revokes all sessions and requires normal sign-in. Existing MFA stays required unless root explicitly issued `recover --reset-mfa`. There is no public recovery-link issuance or dependency on outbound email.
+
+MFA stays off until current-password reauthentication, enrollment and a valid confirmation code. TOTP seeds are AES-GCM encrypted in the vault; recovery codes are shown once and stored as digests. A password-only MFA session cannot access owner APIs. Factor checks reject reused TOTP counters and spent codes; rate limits apply per pending session and owner. Disable and code regeneration require the current password and a fresh factor, rotate the current cookie and revoke other sessions. Restored-state activation discards sessions and pending recovery/enrollment, retains the enrolled factor and requires the control service stopped.

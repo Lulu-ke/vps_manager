@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "VPS manager setup contract",
-    "version": "0.1.0-alpha.1",
-    "description": "Initial setup/auth control API implemented in server/control.mjs and installed in alpha.3. User confirmed administrator creation, server-IP selection and arrival at the homepage. Restart persistence, agent-status verification and unattended renewal remain host checks. Dashboard domains are pending activation; MFA enrollment is not implemented."
+    "version": "0.1.0-alpha.9",
+    "description": "Implemented installation/authentication, monitoring and optional MFA/recovery API. Alpha.8 remains the observed VPS baseline until alpha.9 is installed. Dashboard domains are saved as pending requests; the server IP stays active. All mutations require the trusted HTTPS Origin. Session-bound mutations also require X-CSRF-Token. Secret-bearing responses are no-store and never logged."
   },
   "servers": [
     {
@@ -15,13 +15,13 @@
       "setupSession": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "__Host-setup",
+        "name": "__Host-vps_session",
         "description": "Restricted, expiring setup session; Secure, HttpOnly, SameSite=Strict, Path=/; no Domain attribute."
       },
       "ownerSession": {
         "type": "apiKey",
         "in": "cookie",
-        "name": "__Host-session",
+        "name": "__Host-vps_session",
         "description": "Authenticated owner session; Secure, HttpOnly, SameSite=Strict, Path=/; no Domain attribute."
       },
       "csrfHeader": {
@@ -29,6 +29,18 @@
         "in": "header",
         "name": "X-CSRF-Token",
         "description": "Session-bound CSRF token; also enforce trusted Origin."
+      },
+      "mfaSession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-vps_session",
+        "description": "password-verified preauthentication (five minutes, no owner access); Secure, HttpOnly, SameSite=Strict, Path=/; host-only."
+      },
+      "recoverySession": {
+        "type": "apiKey",
+        "in": "cookie",
+        "name": "__Host-vps_session",
+        "description": "one-time recovery (ten minutes, password reset only); Secure, HttpOnly, SameSite=Strict, Path=/; host-only."
       }
     },
     "schemas": {
@@ -207,6 +219,312 @@
           "next",
           "csrfToken"
         ]
+      },
+      "SecurityState": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "mfaEnabled": {
+            "type": "boolean"
+          },
+          "mfaEnrollmentAvailable": {
+            "const": true
+          },
+          "recoveryCodesRemaining": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10
+          },
+          "pendingEnrollment": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "mfaEnabled",
+          "mfaEnrollmentAvailable",
+          "recoveryCodesRemaining",
+          "pendingEnrollment"
+        ]
+      },
+      "RecoveryState": {
+        "anyOf": [
+          {
+            "type": "null"
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "resetMfa": {
+                "type": "boolean"
+              },
+              "mfaRequired": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "resetMfa",
+              "mfaRequired"
+            ]
+          }
+        ]
+      },
+      "Session": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "type": "boolean"
+          },
+          "setup": {
+            "type": "boolean"
+          },
+          "mfaPending": {
+            "type": "boolean"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/RecoveryState"
+          },
+          "csrfToken": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "owner": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  }
+                },
+                "required": [
+                  "name",
+                  "email"
+                ]
+              }
+            ]
+          },
+          "ready": {
+            "type": "boolean"
+          },
+          "serverIP": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "address": {
+            "anyOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/DashboardAddress"
+              }
+            ]
+          }
+        },
+        "required": [
+          "authenticated",
+          "setup",
+          "mfaPending",
+          "recovery",
+          "csrfToken",
+          "owner",
+          "ready",
+          "serverIP",
+          "name",
+          "address"
+        ]
+      },
+      "MfaEnrollment": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "secret": {
+            "type": "string",
+            "readOnly": true,
+            "description": "Base32 manual key, shown for this enrollment only. Stored encrypted server-side."
+          },
+          "uri": {
+            "type": "string",
+            "readOnly": true,
+            "description": "otpauth enrollment URI; QR rendering stays in the browser."
+          },
+          "expiresAt": {
+            "type": "string",
+            "format": "date-time"
+          }
+        },
+        "required": [
+          "secret",
+          "uri",
+          "expiresAt"
+        ]
+      },
+      "RotatedSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "minLength": 32,
+            "description": "Session-bound CSRF value; keep only in memory."
+          }
+        },
+        "required": [
+          "csrfToken"
+        ]
+      },
+      "RecoveryCodes": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "csrfToken": {
+            "type": "string",
+            "minLength": 32,
+            "description": "Session-bound CSRF value; keep only in memory."
+          },
+          "recoveryCodes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 10,
+            "maxItems": 10,
+            "description": "Shown once. Only digests are stored; regeneration revokes previous codes."
+          }
+        },
+        "required": [
+          "csrfToken",
+          "recoveryCodes"
+        ]
+      },
+      "ServerMetrics": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "connected": {
+            "const": true
+          },
+          "capabilities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sampledAt": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "os": {
+            "type": "string"
+          },
+          "release": {
+            "type": "string"
+          },
+          "cpuCount": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "cpuUsagePercent": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "minimum": 0,
+            "maximum": 100,
+            "description": "Measured CPU-time delta; null if a usable interval is not available."
+          },
+          "memoryTotal": {
+            "type": "number"
+          },
+          "memoryAvailable": {
+            "type": "number"
+          },
+          "memoryUsed": {
+            "type": "number"
+          },
+          "memoryUsagePercent": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "load": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "uptime": {
+            "type": "number"
+          },
+          "diskTotal": {
+            "type": "number"
+          },
+          "diskAvailable": {
+            "type": "number"
+          },
+          "services": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "active",
+                    "inactive",
+                    "failed",
+                    "activating",
+                    "deactivating",
+                    "reloading",
+                    "unknown"
+                  ]
+                }
+              },
+              "required": [
+                "name",
+                "state"
+              ]
+            }
+          }
+        },
+        "required": [
+          "connected",
+          "capabilities",
+          "sampledAt",
+          "os",
+          "release",
+          "cpuCount",
+          "cpuUsagePercent",
+          "memoryTotal",
+          "memoryAvailable",
+          "memoryUsed",
+          "memoryUsagePercent",
+          "load",
+          "uptime",
+          "diskTotal",
+          "diskAvailable",
+          "services"
+        ]
       }
     }
   },
@@ -291,7 +609,7 @@
             },
             "headers": {
               "Set-Cookie": {
-                "description": "__Host-setup cookie with Secure, HttpOnly, SameSite=Strict and Path=/; raw cookie token is never returned as JSON.",
+                "description": "Rotate __Host-vps_session; Secure, HttpOnly, SameSite=Strict, Path=/, no Domain. The server enforces the session kind and expiry.",
                 "schema": {
                   "type": "string"
                 }
@@ -419,7 +737,7 @@
             },
             "headers": {
               "Set-Cookie": {
-                "description": "Set __Host-session and expire __Host-setup. Each cookie is Secure, HttpOnly, host-only and Path=/.",
+                "description": "Rotate __Host-vps_session; Secure, HttpOnly, SameSite=Strict, Path=/, no Domain. The server enforces the session kind and expiry.",
                 "schema": {
                   "type": "string"
                 }
@@ -727,7 +1045,7 @@
       "put": {
         "operationId": "changeDashboardAddress",
         "summary": "Change the dashboard address after installation",
-        "description": "Apply the same validation, verification and IP-recovery rules as initial setup. Sessions remain host-only; normal sign-in is required at a new domain.",
+        "description": "Validate and store an address preference only. Custom domains remain pending; no DNS changes, certificate request or origin switch occurs in this release. IP access and host-only sessions remain active.",
         "security": [
           {
             "ownerSession": [],
@@ -829,24 +1147,11 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful response",
+            "description": "Successful response; no-store.",
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": false,
-                  "properties": {
-                    "mfaEnabled": {
-                      "type": "boolean"
-                    },
-                    "mfaEnrollmentAvailable": {
-                      "type": "boolean"
-                    }
-                  },
-                  "required": [
-                    "mfaEnabled",
-                    "mfaEnrollmentAvailable"
-                  ]
+                  "$ref": "#/components/schemas/SecurityState"
                 }
               }
             }
@@ -886,14 +1191,18 @@
     },
     "/api/auth/session": {
       "get": {
-        "summary": "Resume a restricted setup or owner session and retrieve its CSRF token",
+        "summary": "Resume setup, MFA, recovery or owner session; pending kinds never grant owner access",
         "security": [],
         "responses": {
           "200": {
-            "description": "Successful response; raw session credentials are never returned in JSON."
-          },
-          "401": {
-            "description": "Authentication required or incorrect credentials."
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Session"
+                }
+              }
+            }
           }
         }
       }
@@ -904,7 +1213,33 @@
         "security": [],
         "responses": {
           "200": {
-            "description": "Successful response; raw session credentials are never returned in JSON."
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "csrfToken": {
+                      "type": "string",
+                      "minLength": 32,
+                      "description": "Session-bound CSRF value; keep only in memory."
+                    },
+                    "next": {
+                      "enum": [
+                        "mfa",
+                        "overview",
+                        "address"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "csrfToken",
+                    "next"
+                  ]
+                }
+              }
+            }
           },
           "401": {
             "description": "Authentication required or incorrect credentials."
@@ -935,7 +1270,8 @@
               }
             }
           }
-        }
+        },
+        "description": "Password verification creates an owner session only while MFA is disabled. Otherwise returns next=mfa with a five-minute preauthentication cookie. Rotate into an owner cookie only after /api/auth/mfa succeeds."
       }
     },
     "/api/auth/logout": {
@@ -967,10 +1303,765 @@
         ],
         "responses": {
           "200": {
-            "description": "Successful response; raw session credentials are never returned in JSON."
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ServerMetrics"
+                }
+              }
+            }
           },
           "401": {
-            "description": "Authentication required or incorrect credentials."
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Authenticated agent is unavailable; the UI retains a labelled last successful sample.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/mfa": {
+      "post": {
+        "summary": "Complete second-factor sign-in",
+        "description": "Five attempts per pending session and twenty per owner in five minutes. Reject reused TOTP time steps and spent recovery codes. Consume the pending session and rotate the cookie.",
+        "security": [
+          {
+            "mfaSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "csrfToken": {
+                      "type": "string",
+                      "minLength": 32,
+                      "description": "Session-bound CSRF value; keep only in memory."
+                    },
+                    "next": {
+                      "enum": [
+                        "overview",
+                        "address"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "csrfToken",
+                    "next"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 64,
+                    "description": "Six-digit TOTP or unused one-time recovery code; spaces/hyphens may be omitted."
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/security/mfa/enroll": {
+      "post": {
+        "summary": "Begin optional authenticator enrollment",
+        "description": "Reauthenticate with current password. Generate a fresh encrypted pending secret expiring in ten minutes. MFA remains disabled until confirmation.",
+        "security": [
+          {
+            "ownerSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MfaEnrollment"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "maxLength": 128
+                  }
+                },
+                "required": [
+                  "password"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/security/mfa/confirm": {
+      "post": {
+        "summary": "Confirm enrollment and enable MFA",
+        "description": "Validate the pending secret and code, enable MFA, revoke all other sessions, rotate the current cookie and return ten one-time recovery codes.",
+        "security": [
+          {
+            "ownerSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "code": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 64,
+                    "description": "Six-digit TOTP or unused one-time recovery code; spaces/hyphens may be omitted."
+                  }
+                },
+                "required": [
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/security/mfa/disable": {
+      "post": {
+        "summary": "Disable MFA",
+        "description": "Requires current password and a fresh TOTP or unused recovery code. Revokes other sessions and rotates the current cookie. Disabling removes encrypted authenticator material; replacing codes invalidates the previous set.",
+        "security": [
+          {
+            "ownerSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RotatedSession"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "maxLength": 128
+                  },
+                  "code": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 64,
+                    "description": "Six-digit TOTP or unused one-time recovery code; spaces/hyphens may be omitted."
+                  }
+                },
+                "required": [
+                  "password",
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/settings/security/mfa/codes": {
+      "post": {
+        "summary": "Replace all recovery codes",
+        "description": "Requires current password and a fresh TOTP or unused recovery code. Revokes other sessions and rotates the current cookie. Disabling removes encrypted authenticator material; replacing codes invalidates the previous set.",
+        "security": [
+          {
+            "ownerSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecoveryCodes"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "maxLength": 128
+                  },
+                  "code": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 64,
+                    "description": "Six-digit TOTP or unused one-time recovery code; spaces/hyphens may be omitted."
+                  }
+                },
+                "required": [
+                  "password",
+                  "code"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/recovery/claim": {
+      "post": {
+        "summary": "Exchange a root-issued private recovery link",
+        "description": "Only the root CLI issues these links; no public issuance endpoint. Link expires in fifteen minutes, is one use and is replaced by a newer link. The browser strips the raw fragment before routing; exchange returns a restricted recovery cookie, never owner access.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "csrfToken": {
+                      "type": "string",
+                      "minLength": 32,
+                      "description": "Session-bound CSRF value; keep only in memory."
+                    },
+                    "next": {
+                      "const": "recover"
+                    }
+                  },
+                  "required": [
+                    "csrfToken",
+                    "next"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "token": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "pattern": "^[A-Za-z0-9_-]{43}$",
+                    "minLength": 43,
+                    "maxLength": 43
+                  }
+                },
+                "required": [
+                  "token"
+                ]
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/recovery/reset": {
+      "post": {
+        "summary": "Reset the existing owner password",
+        "description": "Preserve the existing account and revoke all sessions. Existing MFA remains required unless the root operator issued recover --reset-mfa. Reset finishes at normal sign-in; it does not create an owner session.",
+        "security": [
+          {
+            "recoverySession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; no-store.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "properties": {
+                    "next": {
+                      "const": "login"
+                    }
+                  },
+                  "required": [
+                    "next"
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Request rejected; no secret values are returned.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "maxLength": 128,
+                    "minLength": 12
+                  },
+                  "code": {
+                    "type": "string",
+                    "writeOnly": true,
+                    "maxLength": 64,
+                    "description": "Six-digit TOTP or unused one-time recovery code; spaces/hyphens may be omitted."
+                  }
+                },
+                "required": [
+                  "password"
+                ]
+              }
+            }
           }
         }
       }

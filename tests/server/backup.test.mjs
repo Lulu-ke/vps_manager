@@ -4,6 +4,8 @@ import {mkdtempSync,mkdirSync,writeFileSync,readFileSync,existsSync,readdirSync,
 import {join,resolve} from 'node:path';
 import {openStore,hashPassword,verifyPassword} from '../../server/store.mjs';
 import {createBackup,verifyBackup,restoreBackup,activateRestored} from '../../server/backup.mjs';
+import {createSecurity,totp} from '../../server/security.mjs';
+import {assertRestoreServiceStopped} from '../../server/cli.mjs';
 
 const work=resolve('.vps-manager');mkdirSync(work,{recursive:true});
 const PASSPHRASE='Back-up-passphrase-42!';
@@ -81,4 +83,17 @@ test('restore refuses the live directory and unexpected package entries',async()
   const raw=readFileSync(output).toString('latin1');
   assert.ok(raw.startsWith('VPSMANAGER-BACKUP-1'),'package keeps its identifying header');
  }finally{store.close();rmSync(directory,{recursive:true,force:true});}
+});
+
+test('activation rejects a running/unknown service and revokes restored sessions/links without disabling enrolled MFA',async()=>{
+ for(const state of ['active','activating','deactivating','unknown'])assert.throws(()=>assertRestoreServiceStopped(()=>state),/Stop the control service/);
+ for(const state of ['inactive','failed'])assert.doesNotThrow(()=>assertRestoreServiceStopped(()=>state));
+ const directory=mkdtempSync(join(work,'bk-auth-')),data=join(directory,'data');const store=await liveState(data);let open=true;
+ try{
+  const security=createSecurity(store),session=store.signIn(),enrollment=security.beginEnrollment('Backup fixture');const enabled=security.confirmEnrollment(totp(enrollment.secret),session.raw);const recovery=security.issueRecovery();
+  const output=join(directory,'state.vpsbak');createBackup({dataDirectory:data,output,passphrase:PASSPHRASE});store.close();open=false;
+  const restored=join(directory,'restored');restoreBackup({packagePath:output,passphrase:PASSPHRASE,targetDirectory:restored});const result=activateRestored({restoredDirectory:restored,liveDirectory:data});assert.equal(result.sessionsRevoked,true);
+  const active=openStore(data);try{assert.equal(active.session(enabled.raw),null);assert.equal(createSecurity(active).consumeRecovery(recovery),null);assert.equal(createSecurity(active).status().mfaEnabled,true);assert.equal(active.getSecret('auth.totp'),enrollment.secret);assert.equal(active.owner().email,OWNER.email);}finally{active.close();}
+  assert.ok(existsSync(join(result.previous,'control.sqlite')));
+ }finally{if(open)store.close();rmSync(directory,{recursive:true,force:true});}
 });
