@@ -9,3 +9,5 @@ export {default as DatabaseTool} from '$lib/components/DatabaseTool.svelte';
 
 export {default as ServerGate} from '$lib/live/ServerGate.svelte';
 export {default as LiveDeployments} from '$lib/live/Deployments.svelte';
+
+export {default as LiveMonitoring} from '$lib/live/Monitoring.svelte';

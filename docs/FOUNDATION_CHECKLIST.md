@@ -43,7 +43,7 @@ Reserved dashboard hostname: `server.billucsolutions.co.ke`. Owner instruction: 
 ## 4. Real monitoring and first deployment
 
 - [x] Real CPU/memory/disk/uptime data from the authenticated agent. (Confirmed from the host through the release's own protocol code; the monitoring page wiring is the remaining slice.)
-- [ ] Live dashboard/monitoring component with loading/error states and no sample metric fallback.
+- [x] Live monitoring-page component with loading/error/stale states, five-second polling, bounded real history and cleanup; measured CPU deltas and available-memory reporting (`metrics.test.mjs`, native Svelte monitoring tests). Code is not installed on the VPS yet.
 - [x] First actual deployment path implemented: validated static bundles via the Deployments panel or `vps-manager app deploy`, nginx-served at `/apps/<slug>/` with atomic release swaps and history. (`tests/server/apps.test.mjs` + live harness deployment through the real API.)
 - [x] Updated immutable release installed; first application live. (2026-11-28: v0.1.0-alpha.8 installed; `first-app` deployed by CLI and served over HTTPS — root page and nested CSS verified, no-slash URL redirects; live measurements confirmed via the agent check.)
 
