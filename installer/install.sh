@@ -122,8 +122,8 @@ if [[ ! -f /etc/vps-manager/agent.key ]]; then /opt/vps-manager/node/bin/node -e
 chown root:vpsmanager /etc/vps-manager/agent.key
 chmod 0640 /etc/vps-manager/agent.key
 if [[ ! -f /etc/vps-manager/workload.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/workload.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o600})"; fi
-chown root:root /etc/vps-manager/workload.key
-chmod 0600 /etc/vps-manager/workload.key
+chown root:vpsmanager /etc/vps-manager/workload.key
+chmod 0640 /etc/vps-manager/workload.key
 install -d -m 0750 -o root -g root /var/lib/vps-manager-work
 python3 - "$server_ip" <<'PY'
 import json,sys,pathlib,os
@@ -151,6 +151,7 @@ mv -Tf /opt/vps-manager/current.new /opt/vps-manager/current
 install -m 0644 "$source_dir/installer/control.service" /etc/systemd/system/vps-manager.service
 install -m 0644 "$source_dir/installer/agent.service" /etc/systemd/system/vps-manager-agent.service
 install -m 0644 "$source_dir/installer/workload.service" /etc/systemd/system/vps-manager-workload.service
+install -d -o vpsmanager -g vpsmanager -m 0700 /var/backups/vps-manager
 install -m 0644 "$source_dir/installer/renew.service" /etc/systemd/system/vps-manager-renew.service
 install -m 0644 "$source_dir/installer/renew.timer" /etc/systemd/system/vps-manager-renew.timer
 chmod 0755 "$release_path/installer/reload-tls.sh"

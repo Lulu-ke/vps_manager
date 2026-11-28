@@ -110,7 +110,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   let agentState=null;
   try{agentState=await agent();}catch{}
   if(agentState){
-   const disk=agentState.disk?.percent??agentState.diskPercent??null;
+   const disk=agentState.diskTotal>0&&Number.isFinite(agentState.diskTotal)?100*(1-agentState.diskAvailable/agentState.diskTotal):null;
    if(disk!==null&&disk>=90)store.setAlert('disk','warning','Disk usage is '+Math.round(disk)+'% — free space before the next backup or deploy.');
    else store.resolveAlert('disk');
    const failed=(agentState.services||[]).filter(service=>service.state&&!['active','inactive'].includes(service.state));
@@ -122,7 +122,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    if(!last||Date.now()-last>3*24*3600_000)store.setAlert('backup','warning','No successful backup in more than three days. Create one and test a restore.');
    else store.resolveAlert('backup');
   }
-  store.recordSample({cpu:agentState?.cpuPercent??null,memory:agentState?.memoryPercent??null,disk:agentState?.disk?.percent??agentState?.diskPercent??null,load:agentState?.load??null});
+  store.recordSample({cpu:Number.isFinite(agentState?.cpuUsagePercent)?agentState.cpuUsagePercent:null,memory:Number.isFinite(agentState?.memoryUsagePercent)?agentState.memoryUsagePercent:null,disk:agentState?.diskTotal>0?100*(1-agentState.diskAvailable/agentState.diskTotal):null,load:Array.isArray(agentState?.load)?agentState.load[0]:null});
   if(config.notifier){
    const open=store.listAlerts().filter(alert=>!alert.resolvedAt&&alert.severity!=='info');
    if(open.length)try{await config.notifier({alerts:open.map(alert=>({rule:alert.rule,severity:alert.severity,message:alert.message}))});}catch{}

@@ -80,7 +80,7 @@ test('Run 4: backup volumes, retention, off-host, alerts, history, sessions, aud
  const store=openStore(join(dataDir));
  const workload=await testWorkload(workRoot,{storageRoot,vmailRoot,dkimRoot,mailConfigRoot,binaries:{mysqldump:fakeMysqldump,scp:fakeScp,mysql:fakeMysql},logrotatePath:join(directory,'logrotate-vps-manager'),journaldConfPath:join(directory,'journald-vps-manager.conf')});
  let alertWebhooks=[];
- const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workDirectory:workRoot,backupDirectory:backupDir,workload:{call:workload.call},notifier:payload=>{alertWebhooks.push(payload);return Promise.resolve();}},{store,agent:async()=>({cpuPercent:12,memoryPercent:40,disk:{percent:91},load:0.4,services:[{name:'vps-manager.service',state:'active'},{name:'vps-agent.service',state:'failed'}]})});
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workDirectory:workRoot,backupDirectory:backupDir,workload:{call:workload.call},notifier:payload=>{alertWebhooks.push(payload);return Promise.resolve();}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[{name:'vps-manager.service',state:'active'},{name:'vps-agent.service',state:'failed'}]})});
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
  try{
   const browser=clientFor(control);
@@ -161,7 +161,7 @@ test('Run 4: backup volumes, retention, off-host, alerts, history, sessions, aud
   const rules=alerts.data.alerts.map(alert=>alert.rule);
   assert.ok(rules.includes('disk'),'disk alert recorded');
   assert.ok(rules.includes('services'),'failed-service alert recorded');
-  assert.ok(alerts.data.alerts.some(alert=>alert.message.includes('91%')),'disk alert carries the measured value');
+  assert.ok(alerts.data.alerts.some(alert=>alert.message.includes('93%')),'disk alert carries the measured value');
   assert.ok(!JSON.stringify(alerts.data).includes('Ops-owner-secret')&&!JSON.stringify(alerts.data).includes('anna-mailbox-secret-1'),'alerts contain no secrets');
   assert.ok(alertWebhooks.length>=1,'the notifier channel received the alert batch');
   assert.ok(alertWebhooks[0].alerts.every(alert=>alert.rule&&alert.severity&&alert.message),'webhook payload carries rule, severity and message only');

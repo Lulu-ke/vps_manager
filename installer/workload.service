@@ -4,14 +4,15 @@ After=network.target nginx.service
 [Service]
 Type=simple
 User=root
-Group=root
+Group=vpsmanager
+SupplementaryGroups=vpsmanager
 Environment=VPS_MANAGER_CONFIG=/etc/vps-manager/config.json
 ExecStart=/opt/vps-manager/node/bin/node /opt/vps-manager/current/server/workload.mjs
 Restart=on-failure
 RestartSec=3
 RuntimeDirectory=vps-manager-workload
 RuntimeDirectoryMode=0750
-UMask=0022
+UMask=0007
 PrivateTmp=true
 NoNewPrivileges=true
 ProtectHome=true
