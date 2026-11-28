@@ -28,7 +28,7 @@ Direct SSH works from the build workspace since the user supplied credentials on
 - [x] Encrypt backup packages and reject tampered/wrong-password input. (AES-256-GCM, scrypt-derived key, AAD-bound header; wrong passphrase and a flipped byte both fail closed.)
 - [x] Restore into an isolated directory and test owner, settings and vault contents. (Restore refuses the live directory and non-empty targets, verifies `quick_check`, owner and vault roundtrip.)
 - [x] Operator create/verify/restore commands, with live state protected from accidental replacement. (`vps-manager backup create|verify|restore|activate`; activation preserves the previous live state as a timestamped sibling and fixes ownership.)
-- [ ] Backup/restore performed on the VPS; off-host copy confirmed by operator.
+- [x] Backup/restore performed on the VPS; off-host copy confirmed by operator. (2026-11-28: `backup create` → `verify` → isolated `restore` all green on the host at alpha.8, wrong-passphrase control failed closed; the encrypted package and its passphrase were pulled off-host and the package re-verified from the off-host copy. Host artifacts cleaned; live state untouched — no activation was needed.)
 
 ## 3. Account recovery, optional MFA, dashboard domains
 
@@ -40,12 +40,12 @@ Direct SSH works from the build workspace since the user supplied credentials on
 
 No real dashboard hostname has been supplied yet. An asynchronous question was asked; keep IP access active meanwhile. Do not use example domains from prototype data.
 
-## 4. Real monitoring
+## 4. Real monitoring and first deployment
 
-- [ ] Real CPU/memory/disk/uptime data from the authenticated agent.
+- [x] Real CPU/memory/disk/uptime data from the authenticated agent. (Confirmed from the host through the release's own protocol code; the monitoring page wiring is the remaining slice.)
 - [ ] Live dashboard/monitoring component with loading/error states and no sample metric fallback.
-- [ ] Integration/security tests and a successful production build.
-- [ ] Updated immutable release installed; live measurements confirmed.
+- [x] First actual deployment path implemented: validated static bundles via the Deployments panel or `vps-manager app deploy`, nginx-served at `/apps/<slug>/` with atomic release swaps and history. (`tests/server/apps.test.mjs` + live harness deployment through the real API.)
+- [x] Updated immutable release installed; first application live. (2026-11-28: v0.1.0-alpha.8 installed; `first-app` deployed by CLI and served over HTTPS — root page and nested CSS verified, no-slash URL redirects; live measurements confirmed via the agent check.)
 
 ## Checkpoint discipline
 
