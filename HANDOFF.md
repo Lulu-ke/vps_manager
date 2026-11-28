@@ -8,17 +8,17 @@ Repository: https://github.com/Lulu-ke/vps_manager. This is the approved SvelteK
 
 On 28 November 2026, the user confirmed that alpha.3 worked: the real administrator creation page opened, they created the administrator, selected server-IP access and reached the homepage at `https://95.211.164.33/`. This is user-confirmed installation and onboarding evidence, not a browser session inspected by this workspace. No administrator identity or credential is recorded here.
 
-The user ran the installer through their own SSH terminal. The build workspace still cannot connect directly over SSH (`Network is unreachable`); GitHub read/write access is verified. Reported host: Ubuntu 26.04.1 LTS, x86_64, kernel 7.0.0-43, 5,920 MiB RAM and a 98.33 GB root filesystem.
+The user ran the installer through their own SSH terminal. Since 28 November 2026 the build workspace also has direct SSH access: the user supplied credentials explicitly, and the connection verifies the host key against the ED25519 fingerprint below before authenticating. Reported host: Ubuntu 26.04.1 LTS, x86_64, kernel 7.0.0-43, 5,920 MiB RAM and a 98.33 GB root filesystem.
 
-Installation output verified nginx, Node 24.22.3, Python 3.14 venv/Certbot 5.4.0, accounts/configuration and systemd units. Certbot obtained the IP certificate, reporting expiry 2026-12-05, and the renewal timer was enabled. Alpha.1's OS rejection was fixed in alpha.2. Alpha.2's silent service exit through the `current` symlink was reproduced and fixed in alpha.3 by resolving main-module paths in `server/entrypoint.mjs`.
+Host checks completed on 28 November 2026 from that SSH session: the release's own `agentStatus` call authenticated against the installed agent socket and returned live metrics (a deliberately wrong key was rejected), the renewal timer is armed on its four-hour cadence, `certbot renew --dry-run` succeeded against the staging CA with no renewal failures, and a planned `systemctl restart` of the control and agent services preserved the owner, owner session, `ready` state and audit rows with `/api/setup/status` returning `ready` afterwards. Alpha.1's OS rejection was fixed in alpha.2. Alpha.2's silent service exit through the `current` symlink was reproduced and fixed in alpha.3 by resolving main-module paths in `server/entrypoint.mjs`. Alpha.4 adds the `vps-manager health` operator command and the automated restart-persistence test.
 
-Remaining host checks: a separate sign-out/sign-in cycle, persistence across service restart/reboot, an authenticated agent-status response and an actual unattended certificate renewal. Do not infer those checks or full device-layout QA from reaching the homepage. Do not repeat first-owner setup or reset installed state. Do not route SSH through another runner to circumvent this workspace restriction.
+Remaining host checks: a separate sign-out/sign-in cycle from the administrator's own browser (no credentials are held here) and observing the actual unattended renewal when the certificate approaches expiry (2026-12-05). Do not infer those checks or full device-layout QA from reaching the homepage. Do not repeat first-owner setup or reset installed state. Do not route SSH through another runner to circumvent this workspace restriction.
 
 Read `docs/SERVER_SETUP.md` for the reproducible install/onboarding runbook, file layout, checks, resolved issues and live/preview boundaries.
 
 The private review site is the previously published UI at https://portside-vps-console.spiritedghat4.chatgpt.site. It has not been changed into the live server installation. The user-owned GitHub repository is the deployment source for the new server release.
 
-Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.3. It preserves Ubuntu 26.04 support and fixes control/agent startup through the versioned `current` symlink. The new command is in `docs/SERVER_SETUP.md`. Previous release assets stay unchanged.
+Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.4. It preserves Ubuntu 26.04 support and adds `vps-manager health` (an operator health/renewal-check command that reports only counts, dates and booleans — never credentials) plus an automated control-service restart-persistence test in `tests/server/persistence.test.mjs`. Install/upgrade with the command in `docs/SERVER_SETUP.md`; rerunning the installer keeps existing configuration, state and certificates and only moves the `current` symlink. Previous release assets stay unchanged.
 
 The user-provided SSH ED25519 fingerprint is `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`; verify it when establishing an authorized connection.
 
@@ -75,7 +75,7 @@ Edit current source directly. The one-time migration utility overwrites extracte
 
 ## Next implementation order
 
-1. Verify sign-out/sign-in, control/agent health, renewal timer and session/owner persistence across a planned service restart/reboot through an authorized SSH-capable environment.
+1. ~~Verify sign-out/sign-in, control/agent health, renewal timer and session/owner persistence across a planned service restart/reboot through an authorized SSH-capable environment.~~ Agent status (with wrong-key rejection), renewal-timer state, staging dry-run renewal and service-restart persistence are confirmed (2026-11-28). Still open: the sign-out/sign-in cycle from the administrator's browser and a planned host reboot.
 2. Add consistent backups and a tested restore of control state and the matching vault key, then account recovery and optional MFA.
 3. Connect real server measurements/service health to the dashboard and implement custom dashboard-domain DNS/HTTPS activation while retaining IP access.
 4. Build the first actual deployment path: ZIP or existing folder → constrained container build → health check → temporary application URL, runtime/deployment logs and lifecycle controls. Add GitHub/webhook auto-deployment after that works.

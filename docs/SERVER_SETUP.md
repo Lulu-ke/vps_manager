@@ -1,8 +1,8 @@
 # VPS installation and onboarding
 
-On 28 November 2026, the user confirmed that **v0.1.0-alpha.3** installed successfully, opened the real administrator creation page, accepted the new administrator, saved server-IP access and reached the homepage. Installation was run from the user's SSH terminal. The build workspace still cannot connect directly over SSH.
+On 28 November 2026, the user confirmed that **v0.1.0-alpha.3** installed successfully, opened the real administrator creation page, accepted the new administrator, saved server-IP access and reached the homepage. Later the same day, an SSH-capable workspace (host key verified against the recorded fingerprint) confirmed agent authentication with a wrong-key rejection, renewal-timer armament, a successful staging dry-run of certificate renewal, and control/agent restart persistence with the owner, sessions, settings and audit rows intact.
 
-This confirms the initial HTTPS, claim, administrator and IP onboarding path. Agent status, a separate sign-out/sign-in cycle, persistence after a service restart/reboot and an unattended certificate renewal have not yet been confirmed on the host.
+This confirms the initial HTTPS, claim, administrator and IP onboarding path. A separate browser sign-out/sign-in cycle and the actual unattended renewal (due 2026-12-05) are still to be observed on the host.
 
 ## Verified installation
 
@@ -38,21 +38,21 @@ ssh root@95.211.164.33
 
 Confirm the host key using a trusted fingerprint when connecting for the first time. Enter the SSH password interactively or use your authorized SSH key.
 
-In the VPS shell, download the immutable alpha.3 bootstrap and run it:
+In the VPS shell, download the immutable alpha.4 bootstrap and run it:
 
 ```sh
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/d2cc776f8eaacf36ea022b2ce799214a11fbc258/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.4/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh &&
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
 
 Replace the IP for another server. To run preflight only, add `--check` to the second command. The bootstrap still downloads/verifies its archive and uses temporary extraction, but preflight-only mode does not install packages or change persistent server configuration.
 
-The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.3) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
+The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.4) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
 
 ```text
-dc2b089f846e34a0e80771f5471cd0c6a9afb8af1c8894ac6dca6c01145712d0
+8ff200dfe4796708ead6d732951d1ae3c625e0372be8d1c94b3f2059ce69fdd6
 ```
 
 Releases are checksum-verified; a separate release-signing system is not implemented. Previous release assets stay unchanged.
@@ -100,11 +100,14 @@ The control service runs as `vpsmanager`; the agent runs as `vpsagent`. Both use
 These read-only checks can be run from the VPS terminal:
 
 ```sh
+vps-manager health
 systemctl is-active vps-manager.service vps-manager-agent.service nginx.service
 systemctl list-timers --all vps-manager-renew.timer
 curl --fail --silent --show-error https://95.211.164.33/api/setup/status
 openssl x509 -in /etc/letsencrypt/live/vps-manager-ip/fullchain.pem -noout -dates
 ```
+
+`vps-manager health` (alpha.4+) is the recommended single check: it prints the installed release, service-socket presence, a real authenticated agent request, owner/`ready`/session counts from a read-only database connection, vault-key presence, certificate expiry and renewal-timer state. It never prints keys, digests, session or vault material, and exits non-zero when a warning is present.
 
 After onboarding, the setup API should report `state: ready`. The renewal timer checks every four hours, and its successful deploy hook validates/reloads nginx. Timer enablement was observed; a later renewal and expiry alerts have not been verified. Certificate expiry alerts are not implemented in the dashboard.
 

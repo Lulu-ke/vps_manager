@@ -1,6 +1,6 @@
 # Working on this console
 
-Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; the user confirmed successful alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on 28 November 2026. Sign-out/sign-in, restart persistence, agent status and renewal execution still need verification. Read `docs/SERVER_SETUP.md`.
+Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; the user confirmed successful alpha.3 installation, administrator creation, server-IP selection and arrival at the homepage on 28 November 2026. Agent status, renewal-timer state, staging dry-run renewal and service-restart persistence were confirmed from SSH the same day; the browser sign-out/sign-in cycle and the actual unattended renewal remain open. Read `docs/SERVER_SETUP.md`.
 
 ## Run and verify
 
@@ -29,7 +29,7 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 - Never commit credentials, raw claims, passwords, SSH private material or live environment values. SSH private exports are encrypted and held in memory only.
 - Production browser operations call an authenticated control API. Privileged Docker/filesystem/SSH/terminal work belongs to an independently authenticated constrained agent.
 - Follow `docs/INSTALLATION_FLOW.md`, `docs/SVELTE_MIGRATION.md` and `contracts/setup.openapi.json`; the initial setup/auth endpoints are implemented; individual future capabilities remain pending.
-- Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Direct SSH returned Network is unreachable; this workspace has made no direct VPS connection. The user is running the installer and supplying its output. Record completed host checks in `HANDOFF.md`.
+- Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Since 28 November 2026 the workspace holds user-supplied SSH access and has verified agent authentication, renewal-timer state, a staging dry-run renewal and service-restart persistence on the host (fingerprint checked before authentication; see `HANDOFF.md`). Record completed host checks in `HANDOFF.md`.
 
 ## Server slice
 

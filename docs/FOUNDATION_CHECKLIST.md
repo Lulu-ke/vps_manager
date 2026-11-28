@@ -9,16 +9,17 @@ Updated 28 November 2026. Start with `HANDOFF.md` and `docs/SERVER_SETUP.md`.
 - [x] Administrator created, IP selected, homepage reached (user confirmation).
 - [x] Setup/authentication, session rotation, origin/CSRF, vault and agent protocol automated tests pass at alpha.3.
 - [x] Installation runbook and handoff committed in `256db28`.
+- [x] Alpha.4 released with the operator health command and the automated restart-persistence test.
 
 ## 1. Verification
 
-- [ ] Reopen the control service/database and prove owner/session persistence in an automated restart test.
-- [ ] Provide an operator health/renewal-check command that reports no credentials.
-- [ ] Confirm sign-out/sign-in and service-restart persistence on the VPS.
-- [ ] Confirm authenticated agent response and renewal timer on the VPS.
-- [ ] Rehearse certificate renewal on the VPS; distinguish dry-run from actual unattended renewal.
+- [x] Reopen the control service/database and prove owner/session persistence in an automated restart test. (`tests/server/persistence.test.mjs`: onboarding through the real API, service stop, reopen over the same data directory, owner session/`ready`/vault secret survive; fresh sign-in works, forged cookie rejected.)
+- [x] Provide an operator health/renewal-check command that reports no credentials. (`vps-manager health` in alpha.4 prints counts, dates and booleans only; tests assert key/vault/identity material never appears.)
+- [x] Confirm service-restart persistence on the VPS (2026-11-28): `systemctl restart` of control and agent services; owner, owner session, `ready` and audit rows identical before/after; `/api/setup/status` returned `ready`; journal shows clean stop/start. Sign-out/sign-in cycle still needs the administrator's own browser session.
+- [x] Confirm authenticated agent response and renewal timer on the VPS (2026-11-28): the release's own `agentStatus` call against the installed socket returned live metrics with the installed key; a wrong-key control was rejected; `vps-manager-renew.timer` armed with 4-hour cadence.
+- [x] Rehearse certificate renewal on the VPS (2026-11-28): `certbot renew --dry-run` completed against the staging CA with "no renewal failures". This was a dry-run only; the actual unattended renewal stays unobserved until due (certificate expiry 2026-12-05).
 
-Direct workspace SSH still returns `Network is unreachable`. Host checks require the user's terminal; do not claim them from local tests. The administrator password is not supplied and must not be requested for logs.
+Direct SSH works from the build workspace since the user supplied credentials on 28 November 2026; the host key was verified against the recorded fingerprint before authentication. The administrator password is not supplied and must not be requested for logs.
 
 ## 2. Backups and restore
 
