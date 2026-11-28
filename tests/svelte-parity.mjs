@@ -78,7 +78,26 @@ try{
  Object.defineProperty(globalThis,Symbol.for('console.claim'),{value:'#'+live.store.issueClaim(),configurable:true});gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-owner-form'),'Live owner form did not resume the claim session.');
  const ownerForm=document.querySelector('#server-owner-form');bindForm(ownerForm,{name:'Live native owner',email:'live@example.org',password:'Native-live-password-123!',confirmation:'Native-live-password-123!'});await submitNative(ownerForm);await settle(()=>document.querySelector('#server-address-form'),'Live owner creation did not reach address selection.');await submitNative(document.querySelector('#server-address-form'));await settle(()=>liveReady?.authenticated&&liveReady?.ready,'Live onboarding did not complete.');assert.equal(live.store.owner().email,'live@example.org');assert.equal((await globalThis.fetch('/api/server/status',{headers:{}})).status,503);assert.ok(!localStorage.getItem('portside-prototype-v1').includes('Native-live-password-123!'));ui.unmount(gate);gate=null;
  await globalThis.fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':lastCSRF},body:'{}'});liveReady=null;
- gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-login-form'),'An owned server must show sign-in after logout.');const login=document.querySelector('#server-login-form');bindForm(login,{email:'live@example.org',password:'Native-live-password-123!'});await submitNative(login);await settle(()=>liveReady?.authenticated&&liveReady?.ready,'Native sign-in did not establish a real owner session.');
+ gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-login-form'),'An owned server must show sign-in after logout.');const login=document.querySelector('#server-login-form');bindForm(login,{email:'live@example.org',password:'Native-live-password-123!'});await submitNative(login);await settle(()=>liveReady?.authenticated&&liveReady?.ready,'Native sign-in did not establish a real owner session.');ui.unmount(gate);gate=null;
+ const securityTarget=document.createElement('div');document.body.append(securityTarget);
+ let securityPanel=ui.mount(ui.LiveSecurity,{target:securityTarget});ui.flushSync();
+ await settle(()=>securityTarget.textContent.includes('Not enabled'),'Security did not load the real opt-in state.');
+ bindForm(securityTarget.querySelector('#mfa-action-form'),{password:'Native-live-password-123!'});await submitNative(securityTarget.querySelector('#mfa-action-form'));
+ await settle(()=>securityTarget.querySelector('#mfa-manual-key'),'MFA enrollment did not return a manual key.');
+ const {totp,createSecurity}=await import('../server/security.mjs');const seed=securityTarget.querySelector('#mfa-manual-key').value;
+ bindForm(securityTarget.querySelector('#mfa-confirm-form'),{code:totp(seed)});await submitNative(securityTarget.querySelector('#mfa-confirm-form'));
+ await settle(()=>securityTarget.querySelectorAll('.mfa-recovery-codes li').length===10,'MFA confirmation did not show ten one-time codes.');
+ const codes=[...securityTarget.querySelectorAll('.mfa-recovery-codes li code')].map(node=>node.textContent);
+ assert.equal(localStorage.getItem('portside-prototype-v1').includes(seed),false);assert.equal(sessionStorage.length,0);
+ ui.unmount(securityPanel);await globalThis.fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':lastCSRF},body:'{}'});liveReady=null;
+ gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-login-form'),'MFA owner sign-in did not render.');
+ bindForm(document.querySelector('#server-login-form'),{email:'live@example.org',password:'Native-live-password-123!'});await submitNative(document.querySelector('#server-login-form'));
+ await settle(()=>document.querySelector('#server-mfa-form'),'Password sign-in must request the second factor.');assert.equal(liveReady,null);
+ bindForm(document.querySelector('#server-mfa-form'),{code:codes[0]});await submitNative(document.querySelector('#server-mfa-form'));await settle(()=>liveReady?.authenticated,'An unused recovery code must complete native MFA sign-in.');ui.unmount(gate);gate=null;
+ securityPanel=ui.mount(ui.LiveSecurity,{target:securityTarget});ui.flushSync();await settle(()=>securityTarget.textContent.includes('9 recovery codes remaining'),'A spent recovery code must reduce the real count.');
+ bindForm(securityTarget.querySelector('#mfa-action-form'),{password:'Native-live-password-123!',code:codes[1]});[...securityTarget.querySelectorAll('button')].find(button=>button.textContent==='Disable MFA').click();
+ await settle(()=>securityTarget.textContent.includes('MFA disabled'),'Authenticated native MFA disable failed.');assert.equal(createSecurity(live.store).status().mfaEnabled,false);ui.unmount(securityPanel);securityTarget.remove();
+ console.log('PASS: native optional MFA enrollment, encrypted seed, one-time codes, second-factor sign-in and authenticated disable through the real API.');
  const shell2=ui.mount(ui.AppShell,{target:document.querySelector('#app')});ui.flushSync();
  const liveRuntime=ui.createDemoRuntime({serverContext:{owner:{name:'Live native owner',email:'live@example.org'},serverIP:'95.211.164.33',name:'Portside',signOut:async()=>{await globalThis.fetch('/api/auth/logout',{method:'POST',headers:{'Content-Type':'application/json','X-CSRF-Token':lastCSRF},body:'{}'});}}});ui.flushSync();
  // The live deployments panel must deploy a real bundle through the control API.
@@ -106,6 +125,13 @@ try{
  assert.ok(!accountModal.open,'Signing out must close the account modal.');
  assert.equal((await (await globalThis.fetch('/api/auth/session')).json()).authenticated,false,'The visible sign-out control must revoke the real server session.');
  liveRuntime.dispose();ui.unmount(shell2);
+ Object.defineProperty(globalThis,Symbol.for('console.recovery'),{value:'#recover='+createSecurity(live.store).issueRecovery(),configurable:true});
+ gate=ui.mount(ui.ServerGate,{target:document.querySelector('#app'),props:{ready:session=>liveReady=session}});ui.flushSync();await settle(()=>document.querySelector('#server-recovery-form'),'A root-authorized recovery link must open the password form.');
+ assert.equal(globalThis[Symbol.for('console.recovery')],undefined,'The raw link must be removed from bootstrap memory after exchange.');
+ bindForm(document.querySelector('#server-recovery-form'),{password:'Recovered-native-password-456!',confirmation:'Recovered-native-password-456!'});await submitNative(document.querySelector('#server-recovery-form'));
+ await settle(()=>document.querySelector('#server-login-form')&&document.querySelector('#app').textContent.includes('Your password was changed'),'Recovery must finish at sign-in.');liveReady=null;
+ bindForm(document.querySelector('#server-login-form'),{email:'live@example.org',password:'Recovered-native-password-456!'});await submitNative(document.querySelector('#server-login-form'));await settle(()=>liveReady?.authenticated&&liveReady?.ready,'The recovered password must sign in to the original account.');assert.equal(live.store.owner().email,'live@example.org');
+ console.log('PASS: native root-authorized recovery consumes the fragment, resets the existing owner password and returns to normal sign-in.');
  console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, visible account sign-out and sign-in forms with HttpOnly-session cookie flow.');
 }finally{if(gate)ui.unmount(gate);globalThis.fetch=originalFetch;await live.close();rmSync(liveDirectory,{recursive:true,force:true});}
 const monitoringTarget=document.createElement('div');document.body.append(monitoringTarget);const savedFetch=globalThis.fetch;let metricFailure=false;

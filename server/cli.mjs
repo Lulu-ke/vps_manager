@@ -10,6 +10,7 @@ import {agentStatus} from './agent.mjs';
 import {isDirectExecution} from './entrypoint.mjs';
 import {createBackup,verifyBackup,restoreBackup,activateRestored} from './backup.mjs';
 import {installBundle,listBundles} from './apps.mjs';
+import {createSecurity} from './security.mjs';
 const configPath=()=>process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json';
 export const certPath='/etc/letsencrypt/live/vps-manager-ip/fullchain.pem';
 export function releaseVersion(){try{return JSON.parse(readFileSync(new URL('../release.json',import.meta.url),'utf8')).version;}catch{return 'unknown';}}
@@ -113,6 +114,10 @@ if(isDirectExecution(import.meta.url)){
    dropToServiceAccount(serviceAccount());
    const store=openStore(config.dataDirectory);
    try{if(store.owner()){process.stdout.write(`Server already configured. Sign in at ${ipOrigin(config.serverIP)}/\n`);}else{const raw=store.issueClaim();process.stdout.write(`\nOpen this private link within 15 minutes:\n${ipOrigin(config.serverIP)}/#${raw}\n\nThe link is shown once. Creating a new claim replaces the previous one.\n`);}}catch(error){console.error(error.message);process.exitCode=1;}finally{store.close();}
+  }else if(command==='recover'){
+   const options=process.argv.slice(3);if(options.some(value=>value!=='--reset-mfa'))throw new Error('Usage: vps-manager recover [--reset-mfa]');
+   dropToServiceAccount(serviceAccount());const store=openStore(config.dataDirectory);
+   try{const raw=createSecurity(store).issueRecovery({resetMfa:options.includes('--reset-mfa')});process.stdout.write(`Open this private recovery link within 15 minutes:\n${ipOrigin(config.serverIP)}/#recover=${raw}\n${options.includes('--reset-mfa')?'MFA will also be reset after password recovery.':'Existing MFA remains required.'}\n`);}finally{store.close();}
   }else if(command==='health'){
    const health=await collectHealth(config);process.stdout.write(JSON.stringify(health,null,2)+'\n');process.exitCode=health.warnings.length?1:0;
   }else if(command==='backup'){
@@ -151,6 +156,6 @@ if(isDirectExecution(import.meta.url)){
     dropToServiceAccount(serviceAccount());
     process.stdout.write(JSON.stringify(listBundles({appsDirectory:config.appsDirectory}),null,2)+'\n');
    }else throw new Error('Usage: vps-manager app deploy|list');
-  }else{console.error('Usage: vps-manager claim | health | backup <create|verify|restore|activate> | app <deploy|list>');process.exit(1);}
+  }else{console.error('Usage: vps-manager claim | recover [--reset-mfa] | health | backup <create|verify|restore|activate> | app <deploy|list>');process.exit(1);}
  }catch(error){console.error(error.message);process.exitCode=1;}
 }
