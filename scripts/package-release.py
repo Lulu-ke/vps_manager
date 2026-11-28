@@ -8,7 +8,7 @@ if staging.exists():shutil.rmtree(staging)
 staging.mkdir(parents=True)
 for name in ['server','installer','build']:
  for source in (root/name).rglob('*'):
-  if not source.is_file() or source.suffix in ['.zip','.gz'] or source.name.startswith('.env'):continue
+  if not source.is_file() or source.suffix in ['.zip','.gz'] or source.name.startswith('.env') or source.name=='bootstrap.sh':continue
   if name=='build' and source.name.endswith('prototype.html'):continue
   target=staging/source.relative_to(root);target.parent.mkdir(parents=True,exist_ok=True);shutil.copyfile(source,target)
   if source.suffix=='.sh':target.chmod(0o755)

@@ -1,6 +1,6 @@
 # Installation and first claim
 
-Status: the browser experience is implemented as a local preview. The following is the production contract to implement after the completed SvelteKit UI conversion; it is not an installer that has already been deployed.
+Status: the initial control API, real Svelte onboarding and installer are implemented; installation on the actual VPS remains unverified because workspace SSH is blocked. See [SERVER_SETUP.md](SERVER_SETUP.md) for implemented endpoints and limits. This document also describes the remaining production design.
 
 ## User journey
 
@@ -49,7 +49,7 @@ Keep working IP access while DNS or HTTPS is pending or fails. Activate the cust
 
 ## Proposed endpoints
 
-`contracts/setup.openapi.json` describes the first integration slice. All endpoints there are currently unimplemented. Claim exchange uses a restricted setup cookie; owner creation rotates into the owner cookie. Address selection and finish use owner authorization. Server settings reuse the dashboard-address contract. The backend, rather than client routing, enforces all state transitions.
+`contracts/setup.openapi.json` describes the first integration slice. The initial endpoints are implemented in `server/control.mjs`; the domain remains pending and MFA enrollment is unavailable. Claim exchange uses a restricted setup cookie; owner creation rotates into the owner cookie. Address selection and finish use owner authorization. Server settings reuse the dashboard-address contract. The backend, rather than client routing, enforces all state transitions.
 
 ## Acceptance checks for the real implementation
 

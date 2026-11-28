@@ -40,7 +40,16 @@ memory_kb="$(awk '/MemTotal/ {print $2}' /proc/meminfo)"
 free_kb="$(df -Pk /opt | awk 'END{print $4}')"
 ((free_kb >= 1048576)) || { echo 'Keep at least 1 GB free on the installation filesystem.' >&2; exit 1; }
 if [[ ! -f /etc/vps-manager/installed ]]; then
- if command -v ss >/dev/null && ss -H -ltn | awk '{print $4}' | grep -Eq ':(80|443)$'; then echo 'Ports 80/443 are in use. Existing services were preserved; use a dedicated host or prepare an explicit proxy integration.' >&2; exit 1; fi
+ if python3 - <<'PYPORTS'
+from pathlib import Path
+for file in ['/proc/net/tcp','/proc/net/tcp6']:
+ if not Path(file).exists():continue
+ for line in Path(file).read_text().splitlines()[1:]:
+  parts=line.split()
+  if parts[3]=='0A' and int(parts[1].split(':')[1],16) in (80,443):raise SystemExit(0)
+raise SystemExit(1)
+PYPORTS
+ then echo 'Ports 80/443 are in use. Existing services were preserved; use a dedicated host or prepare an explicit proxy integration.' >&2; exit 1; fi
  if dpkg-query -W -f='${Status}' nginx 2>/dev/null | grep -q 'install ok installed'; then echo 'An existing nginx installation needs an explicit proxy integration. No configuration was changed.' >&2; exit 1; fi
 fi
 printf 'Preflight passed: %s %s, %s, %s MiB RAM, %s MiB free.\n' "$ID" "$VERSION_ID" "$node_arch" "$((memory_kb/1024))" "$((free_kb/1024))"
@@ -74,11 +83,17 @@ p=pathlib.Path('/etc/vps-manager/config.json')
 if p.exists():
  old=json.loads(p.read_text());assert old['serverIP']==sys.argv[1], 'Changing the installed IP needs a separate migration.'
 else:
- p.write_text(json.dumps({'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key'},indent=2)+'\n');os.chmod(p,0o640)
+ staged=p.with_suffix('.new');staged.write_text(json.dumps({'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key'},indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
 PY
 chown root:vpsmanager /etc/vps-manager/config.json
 release_path="/opt/vps-manager/releases/$release_id"
-if [[ ! -d "$release_path" ]]; then install -d -m 0755 "$release_path"; cp -a "$source_dir/." "$release_path/"; chmod -R a+rX "$release_path"; fi
+if [[ ! -d "$release_path" ]]; then
+ rm -rf -- "$release_path.staging"
+ install -d -m 0755 "$release_path.staging"
+ cp -a "$source_dir/." "$release_path.staging/"
+ chmod -R a+rX "$release_path.staging"
+ mv -T "$release_path.staging" "$release_path"
+fi
 ln -sfn "$release_path" /opt/vps-manager/current.new
 mv -Tf /opt/vps-manager/current.new /opt/vps-manager/current
 install -m 0644 "$source_dir/installer/control.service" /etc/systemd/system/vps-manager.service
@@ -94,7 +109,7 @@ chmod 0755 /usr/local/bin/vps-manager
 # Only the fresh nginx default installed above is removed; existing hosts are rejected in preflight.
 if [[ ! -f /etc/vps-manager/installed ]]; then rm -f /etc/nginx/sites-enabled/default; fi
 if [[ ! -f /etc/nginx/sites-available/vps-manager ]]; then
-cat > /etc/nginx/sites-available/vps-manager <<NGINX
+cat > /etc/nginx/sites-available/vps-manager.new <<NGINX
 server {
  listen 80 default_server;
  server_name $server_ip;
@@ -104,6 +119,7 @@ server {
  location / { return 301 https://$server_ip\$request_uri; }
 }
 NGINX
+mv -f /etc/nginx/sites-available/vps-manager.new /etc/nginx/sites-available/vps-manager
 fi
 ln -sfn /etc/nginx/sites-available/vps-manager /etc/nginx/sites-enabled/vps-manager
 nginx -t
@@ -116,7 +132,7 @@ if [[ ! -x /opt/vps-manager/certbot/bin/certbot ]]; then
  /opt/vps-manager/certbot/bin/pip install --disable-pip-version-check 'certbot==5.4.0'
 fi
 /opt/vps-manager/certbot/bin/certbot certonly --non-interactive --agree-tos --register-unsafely-without-email --preferred-profile shortlived --webroot --webroot-path /var/lib/vps-manager-acme --ip-address "$server_ip" --cert-name vps-manager-ip --keep-until-expiring
-cat > /etc/nginx/sites-available/vps-manager <<NGINX
+cat > /etc/nginx/sites-available/vps-manager.new <<NGINX
 server {
  listen 80 default_server;
  server_name $server_ip;
@@ -126,7 +142,7 @@ server {
  location / { return 301 https://$server_ip\$request_uri; }
 }
 NGINX
-cat >> /etc/nginx/sites-available/vps-manager <<NGINX
+cat >> /etc/nginx/sites-available/vps-manager.new <<NGINX
 server {
  listen 443 ssl default_server;
  server_name $server_ip;
@@ -146,6 +162,7 @@ server {
  }
 }
 NGINX
+mv -f /etc/nginx/sites-available/vps-manager.new /etc/nginx/sites-available/vps-manager
 systemctl daemon-reload
 systemctl enable --now vps-manager-agent.service vps-manager.service vps-manager-renew.timer
 systemctl restart vps-manager-agent.service vps-manager.service

@@ -2,8 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "VPS manager setup contract",
-    "version": "0.1.0-design",
-    "description": "Proposed backend contract; none of these endpoints is implemented in the static prototype. TLS, origin checks, server-side state transitions, session rotation, rate limits and redaction are mandatory."
+    "version": "0.1.0-alpha.1",
+    "description": "Initial control API implemented in server/control.mjs. Root installer and real VPS verification remain pending. Dashboard domains are recorded as pending; automatic domain activation and MFA enrollment are not implemented."
   },
   "servers": [
     {
@@ -266,9 +266,10 @@
                 "properties": {
                   "token": {
                     "type": "string",
-                    "minLength": 32,
-                    "maxLength": 2048,
-                    "writeOnly": true
+                    "minLength": 43,
+                    "maxLength": 43,
+                    "writeOnly": true,
+                    "pattern": "^[A-Za-z0-9_-]{43}$"
                   }
                 },
                 "required": [
@@ -379,11 +380,6 @@
                 "type": "object",
                 "additionalProperties": false,
                 "properties": {
-                  "displayName": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 60
-                  },
                   "email": {
                     "type": "string",
                     "format": "email",
@@ -395,10 +391,15 @@
                     "minLength": 12,
                     "maxLength": 128,
                     "writeOnly": true
+                  },
+                  "name": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 60
                   }
                 },
                 "required": [
-                  "displayName",
+                  "name",
                   "email",
                   "password"
                 ]
@@ -879,6 +880,97 @@
                 }
               }
             }
+          }
+        }
+      }
+    },
+    "/api/auth/session": {
+      "get": {
+        "summary": "Resume a restricted setup or owner session and retrieve its CSRF token",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response; raw session credentials are never returned in JSON."
+          },
+          "401": {
+            "description": "Authentication required or incorrect credentials."
+          }
+        }
+      }
+    },
+    "/api/auth/login": {
+      "post": {
+        "summary": "Sign in to the existing owner account",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Successful response; raw session credentials are never returned in JSON."
+          },
+          "401": {
+            "description": "Authentication required or incorrect credentials."
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "email",
+                  "password"
+                ],
+                "properties": {
+                  "email": {
+                    "type": "string",
+                    "format": "email"
+                  },
+                  "password": {
+                    "type": "string",
+                    "format": "password",
+                    "writeOnly": true,
+                    "maxLength": 128
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/auth/logout": {
+      "post": {
+        "summary": "Revoke the current owner session",
+        "security": [
+          {
+            "ownerSession": [],
+            "csrfHeader": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; raw session credentials are never returned in JSON."
+          },
+          "401": {
+            "description": "Authentication required or incorrect credentials."
+          }
+        }
+      }
+    },
+    "/api/server/status": {
+      "get": {
+        "summary": "Read authenticated status from the constrained local agent",
+        "security": [
+          {
+            "ownerSession": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response; raw session credentials are never returned in JSON."
+          },
+          "401": {
+            "description": "Authentication required or incorrect credentials."
           }
         }
       }

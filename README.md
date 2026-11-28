@@ -2,6 +2,10 @@
 
 The approved self-hosted VPS management prototype converted to Svelte 5 / SvelteKit 2, retaining its design, local data and workflows. Product branding remains centrally configurable. The interface uses native compiled components, layouts and filesystem page routes; infrastructure operations remain explicitly simulated until the VPS control API and agent are connected.
 
+## First server setup
+
+The first authenticated installer/control-API slice is now implemented. See [docs/SERVER_SETUP.md](docs/SERVER_SETUP.md) for the supported host profile, live/preview boundaries and verification limits. The actual VPS has not been reached: SSH is blocked from the build workspace.
+
 ## Run
 
 Use Node.js 24+; OpenSSL is required for credential tests.
@@ -152,7 +156,7 @@ Legacy source checks now distinguish **unverified browser contents** from missin
 
 The file context menu has one View / Edit link opening the dedicated viewer tab, where Edit switches to the editor. The path retains only its bottom underline during editing. Folder-tree collapse persists on desktop and becomes a temporary drawer on narrow screens.
 
-Start with [HANDOFF.md](HANDOFF.md) for agent continuation, [docs/INSTALLATION_FLOW.md](docs/INSTALLATION_FLOW.md) for the real bootstrap requirements, [docs/SVELTE_MIGRATION.md](docs/SVELTE_MIGRATION.md) for the current UI architecture, and [contracts/setup.openapi.json](contracts/setup.openapi.json) for proposed endpoints. The SvelteKit UI conversion is implemented; VPS integration remains unconnected. Run `npm run package:source` to refresh the portable Svelte download.
+Start with [HANDOFF.md](HANDOFF.md) for agent continuation, [docs/INSTALLATION_FLOW.md](docs/INSTALLATION_FLOW.md) for the real bootstrap requirements, [docs/SVELTE_MIGRATION.md](docs/SVELTE_MIGRATION.md) for the current UI architecture, and [contracts/setup.openapi.json](contracts/setup.openapi.json) for proposed endpoints. The SvelteKit UI conversion is implemented; The initial setup API is implemented but not installed on the VPS; other service integrations remain previews. Run `npm run package:source` to refresh the portable Svelte download.
 
 See [PLATFORM_PLAN.md](PLATFORM_PLAN.md) for the mail/SSH/AI trust boundaries, Node/Python/PHP parity and the five implementation phases: installer/agent/authentication/secrets; backups/restore; releases/volumes/rollback; enforcement/queues/logging/benchmarking; and permissions/audit/notifications.
 

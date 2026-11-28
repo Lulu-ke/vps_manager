@@ -8,7 +8,7 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
-    "test": "node tests/prototype.mjs && node tests/credentials.mjs && node scripts/test-svelte.mjs && node tests/svelte-parity.mjs",
+    "test": "node tests/prototype.mjs && node tests/credentials.mjs && node scripts/test-svelte.mjs && node tests/svelte-parity.mjs && node --test tests/server/*.test.mjs",
     "test:svelte": "node scripts/test-svelte.mjs && node tests/svelte-parity.mjs",
     "package:source": "python scripts/package-source.py",
     "build:server": "vite build --mode server",

@@ -1,6 +1,6 @@
 # Working on this console
 
-Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. Real VPS backend integration is the next phase.
+Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / SvelteKit 2. Preserve its compact visual system and all existing workflows. The first setup/auth API, status agent and installer are implemented; installation on the actual VPS is blocked by workspace SSH networking. Read `docs/SERVER_SETUP.md`.
 
 ## Run and verify
 
@@ -29,4 +29,10 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 - Never commit credentials, raw claims, passwords, SSH private material or live environment values. SSH private exports are encrypted and held in memory only.
 - Production browser operations call an authenticated control API. Privileged Docker/filesystem/SSH/terminal work belongs to an independently authenticated constrained agent.
 - Follow `docs/INSTALLATION_FLOW.md`, `docs/SVELTE_MIGRATION.md` and `contracts/setup.openapi.json`; proposed endpoints are not implemented APIs.
-- No external GitHub repository or SSH secret has been supplied. Record completed real integrations in `HANDOFF.md` so another agent can continue accurately.
+- Repository: `Lulu-ke/vps_manager`. Operator credentials were supplied outside this repository. Direct SSH returned Network is unreachable; no VPS connection or modification has been made. Record completed host checks in `HANDOFF.md`.
+
+## Server slice
+
+- `server/` holds the actual control API, SQLite/Argon2/session/vault logic, root-only claim CLI and status agent. `installer/` holds the dedicated-host installer/systemd units and certificate renewal.
+- `npm test` includes real API and native form tests. `npm run build:server` enables the real auth gate; default builds preserve demo mode. `npm run package:release` requires the server build first.
+- Preserve unverified custom-domain requests as pending. Do not claim MFA, account recovery, deployments, databases, DNS or mail are live. Never use another remote runner to circumvent this workspace SSH restriction.
