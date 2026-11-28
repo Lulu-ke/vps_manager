@@ -11,6 +11,8 @@ export {default as ServerGate} from '$lib/live/ServerGate.svelte';
 export {default as LiveDeployments} from '$lib/live/Deployments.svelte';
 export {default as LiveApplications} from '$lib/live/Applications.svelte';
 export {default as LiveFiles} from '$lib/live/Files.svelte';
+export {default as LiveDatabases} from '$lib/live/Databases.svelte';
+export {default as LiveDomains} from '$lib/live/Domains.svelte';
 
 export {default as LiveMonitoring} from '$lib/live/Monitoring.svelte';
 

@@ -26,7 +26,8 @@ export function openStore(directory,{clock=Date.now}={}){
  CREATE TABLE IF NOT EXISTS sessions(digest TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('setup','owner')),expires_at INTEGER NOT NULL,last_used INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS audit(id INTEGER PRIMARY KEY,event TEXT NOT NULL,at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS secrets(id TEXT PRIMARY KEY,encrypted TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS limits(id TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);`);
+ CREATE TABLE IF NOT EXISTS limits(id TEXT PRIMARY KEY,count INTEGER NOT NULL,reset_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS databases(id INTEGER PRIMARY KEY AUTOINCREMENT,engine TEXT NOT NULL,name TEXT NOT NULL UNIQUE,user TEXT NOT NULL,created_at INTEGER NOT NULL);`);
  // Preserve existing owner/setup sessions while adding bounded MFA/recovery grants.
  if(!db.prepare("SELECT sql FROM sqlite_master WHERE name='sessions'").get().sql.includes("'preauth'"))db.exec(`BEGIN IMMEDIATE;
  CREATE TABLE sessions_upgrade(digest TEXT PRIMARY KEY,kind TEXT NOT NULL CHECK(kind IN ('setup','owner','preauth','recovery')),expires_at INTEGER NOT NULL,last_used INTEGER NOT NULL);

@@ -139,8 +139,9 @@ function healthCheck(port,path){
  * and bounded logs. Application code never executes in the control process;
  * application processes run as dedicated non-root system users.
  */
-export function createWorkload(key,{now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}={}){
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
+ const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
  const launch=startProcess||defaultStart;
  const used=new Map();
@@ -334,6 +335,93 @@ const operations={
    try{execFileSync('chown',['-R',user+':'+user,resolve(root,values.slug,'volumes')],{timeout:30_000});}
    catch(error){if(process.getuid?.()===0)throw error;}
    return {ok:true,path:target};
+  },
+  async 'databases'(values){
+   const engine=values.engine;
+   if(engine!=='mysql'&&engine!=='postgresql')throw new Error('Only MySQL/MariaDB and PostgreSQL are supported.');
+   const name=String(values.name||'').toLowerCase();
+   const user=String(values.user||'').toLowerCase();
+   const password=String(values.password||'');
+   if(!/^[a-z][a-z0-9_]{0,62}$/.test(name))throw new Error('Database names start with a letter and use letters, digits and underscores.');
+   if(!/^[a-z][a-z0-9_]{0,62}$/.test(user))throw new Error('Database users start with a letter and use letters, digits and underscores.');
+   const host=engine==='mysql'?binaries.mysql:binaries.psql;
+   const run=sql=>{const result=engine==='mysql'?spawnSync(host,['-N','-B','-e',sql],{encoding:'utf8',timeout:30_000}):spawnSync(host,['-Atc',sql],{encoding:'utf8',timeout:30_000});if(result.status!==0)throw new Error((result.stderr||'Database command failed').split('\n')[0]);return result.stdout.trim();};
+   const action=values.action;
+   if(action==='list'){
+    const names=engine==='mysql'?run('SHOW DATABASES').split('\n').filter(n=>n&&!['information_schema','performance_schema','mysql','sys'].includes(n)):[]
+    const out=engine==='mysql'?names:run("SELECT datname FROM pg_database WHERE NOT datistemplate AND datname <> 'postgres'").split('\n').filter(Boolean);
+    let users=[];
+    try{users=engine==='mysql'?run("SELECT User FROM mysql.user WHERE User NOT IN ('root','mysql.sys','mysql.session','mysql.infoschema','debian-sys-maint')").split('\n').filter(Boolean):run("SELECT username FROM pg_roles WHERE rolcanlogin AND rolname <> 'postgres'").split('\n').filter(Boolean);}catch{}
+    return {ok:true,engine,databases:out,users};
+   }
+   if(action==='create'){
+    if(engine==='mysql'){run('CREATE DATABASE IF NOT EXISTS `'+name.replace(/`/g,'')+'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');run("CREATE USER IF NOT EXISTS '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");run("GRANT ALL PRIVILEGES ON `"+name.replace(/`/g,'')+"`.* TO '"+user.replace(/'/g,'')+"'@'localhost'");run('FLUSH PRIVILEGES');}
+    else{const pq=x=>x.replace(/"/g,'');const ph=x=>x.replace(/['\\]/g,'\\$&');run('CREATE DATABASE "'+pq(name)+'"');run("CREATE USER \""+pq(user)+"\" WITH PASSWORD '"+ph(password)+"'");run('GRANT ALL PRIVILEGES ON DATABASE "'+pq(name)+'" TO "'+pq(user)+'"');}
+    return {ok:true,engine,database:name,user};
+   }
+   if(action==='delete'){
+    if(engine==='mysql'){run('DROP DATABASE IF EXISTS `'+name.replace(/`/g,'')+'`');run("DROP USER IF EXISTS '"+user.replace(/'/g,'')+"'@'localhost'");}
+    else{run('DROP DATABASE IF EXISTS "'+name.replace(/"/g,'')+'"');run('DROP USER IF EXISTS "'+user.replace(/"/g,'')+'"');}
+    return {ok:true};
+   }
+   if(action==='password'){
+    if(engine==='mysql')run("ALTER USER '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");
+    else{const pq=x=>x.replace(/"/g,'');const ph=x=>x.replace(/['\\]/g,'\\$&');run("ALTER USER \""+pq(user)+"\" WITH PASSWORD '"+ph(password)+"'");}
+    return {ok:true};
+   }
+   throw new Error('Unknown database operation.');
+  },
+  async 'domain'(values){
+   const action=values.action;
+   const hostname=String(values.hostname||'').toLowerCase();
+   if(!/^(\*\.)?[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)+$/.test(hostname)||hostname.length>253)throw new Error('That hostname is not valid.');
+   const reserved=host.reservedHostnames||[];
+   if(reserved.includes(hostname))throw new Error('That hostname is reserved for this dashboard and cannot be used for applications.');
+   if(action==='enable'){
+    const target=String(values.target||'');
+    const config=[
+     '# vps-manager application domain',
+     'server {',
+     ' listen 80;',
+     ' listen [::]:80;',
+     ' server_name '+hostname+';',
+     values.kind==='redirect'
+      ? ' return 301 '+JSON.stringify(target)+';'
+      : [
+         ' location / {',
+         target.startsWith('/')
+          ? '  root '+target+';\n  try_files $uri $uri/ /index.html;'
+          : '  proxy_pass '+target+';\n  proxy_set_header Host $host;\n  proxy_set_header X-Real-IP $remote_addr;\n  proxy_set_header X-Forwarded-Proto $scheme;',
+         ' }',
+        ].join('\n'),
+     '}',
+     '',
+    ].join('\n');
+    await host.domainWriter(hostname,config);
+    const testResult=await host.ctl('nginx-test',[]);
+    if(!testResult.ok)throw new Error('The new domain configuration failed the server test: '+(testResult.error||'nginx -t'));
+    await host.ctl('nginx-reload',[]);
+    let certificate='none';
+    if(values.https){
+     const staging=values.staging?'--staging':'';
+     const certResult=await host.ctl('certbot',['--nginx','-d',hostname,'--non-interactive','--agree-tos','-m',values.email||'admin@'+hostname,staging].filter(Boolean));
+     certificate=certResult.ok?(values.staging?'staging':'issued'):certResult.error||'failed';
+    }
+    return {ok:true,hostname,certificate};
+   }
+   if(action==='disable'){
+    await host.domainWriter(hostname,null);
+    const testResult=await host.ctl('nginx-test',[]);
+    if(!testResult.ok)throw new Error('The configuration after removal failed the server test.');
+    await host.ctl('nginx-reload',[]);
+    return {ok:true};
+   }
+   if(action==='resolve'){
+    const result=spawnSync('getent',['ahostsv4',hostname],{encoding:'utf8',timeout:15_000});
+    const addresses=[...new Set(result.stdout.split('\n').map(line=>line.trim().split(/\s+/)[0]).filter(Boolean))];
+    return {ok:true,addresses,thisServer:addresses.includes(String(values.serverIP||''))};
+   }
+   throw new Error('Unknown domain operation.');
   },
   async 'files'(values){
    const allowedRoots=[root,resolve('/srv/vps-manager-storage')];

@@ -4,7 +4,7 @@ import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
 import {domainToASCII} from 'node:url';
 import {isDirectExecution} from './entrypoint.mjs';
-import {createHash,createHmac} from 'node:crypto';
+import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.mjs';
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
@@ -92,7 +92,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      store.audit('app.webhook_deploy');
      return send(res,202,{ok:true,queued:true,revision});
     }
-    if(!['GET','POST','PUT'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
+    if(!['GET','POST','PUT','DELETE'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
     if(req.method!=='GET'&&req.headers.origin!==origin)throw fault(403,'invalid_origin','This request must come from your dashboard.');
     if(req.method==='GET'&&path==='/api/setup/status'){const settings=store.one('SELECT ready FROM settings WHERE id=1'),claim=store.one('SELECT consumed_at FROM claims WHERE id=1');return send(res,200,{state:settings.ready?'ready':store.owner()?'owner_created':claim?.consumed_at?'claimed':'unclaimed',serverIP:config.serverIP,https:transportTLS?'valid':'pending',mfaRequired:false});}
     if(req.method==='GET'&&path==='/api/auth/session'){const current=store.session(rawCookie(req)),owner=current?.kind==='owner'?store.owner():null;return send(res,200,{authenticated:!!owner,setup:current?.kind==='setup',mfaPending:current?.kind==='preauth',recovery:security.recoveryState(rawCookie(req)),csrfToken:current?.csrfToken||null,owner:owner?{name:owner.name,email:owner.email}:null,ready:!!store.one('SELECT ready FROM settings WHERE id=1').ready,serverIP:config.serverIP,name:config.name||'Portside',address:owner?address():null});}
@@ -255,6 +255,62 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(404,'not_implemented','This file operation is not connected yet.');
     }
+    if(path==='/api/databases'||path.match(/^\/api\/databases\/\d+$/)){
+     requireSession(req,'owner',true);
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req);
+     if(req.method==='GET'){
+      const rows=store.db.prepare('SELECT id,engine,name,user,created_at AS createdAt FROM databases ORDER BY id DESC').all();
+      return send(res,200,{databases:rows.map(row=>({...row,passwordSet:Boolean(store.getSecret('database.'+row.id))}))});
+     }
+     if(req.method==='POST'){
+      const engine=String(values.engine||'');
+      const name=String(values.name||'').toLowerCase();
+      const user='u'+name.slice(0,57)+'_'+randomBytes(2).toString('hex');
+      const password=randomBytes(18).toString('base64url');
+      const result=await workload.call('databases',{engine,name,user,password,action:'create'}).catch(error=>{throw fault(400,'database_failed',error.message);});
+      const info=store.run('INSERT INTO databases(engine,name,user,created_at) VALUES(?,?,?,?)',engine,name,user,Date.now());
+      store.setSecret('database.'+info.lastInsertRowid,password);
+      store.audit('database.create');
+      return send(res,201,{id:info.lastInsertRowid,...result,password});
+     }
+     const id=path.split('/')[3];
+     const row=store.db.prepare('SELECT id FROM databases WHERE id=?').get(id);
+     if(!row)throw fault(404,'unknown_database','Unknown database.');
+     if(req.method==='DELETE'){
+      const meta=store.db.prepare('SELECT engine,name,user FROM databases WHERE id=?').get(id);
+      await workload.call('databases',{engine:meta.engine,name:meta.name,user:meta.user,action:'delete'}).catch(()=>{});
+      store.run('DELETE FROM databases WHERE id=?',id);
+      store.deleteSecret?.('database.'+id);
+      store.setSecret('database.'+id,'');
+      store.audit('database.delete');
+      return send(res,200,{ok:true});
+     }
+     throw fault(405,'method_not_allowed','Unsupported method.');
+    }
+    if(path.match(/^\/api\/applications\/[^/]+\/domains$/)||path.match(/^\/api\/applications\/[^/]+\/domains\/\d+$/)||path==='/api/domains'){
+     requireSession(req,'owner',true);
+     const values=req.method==='GET'||req.method==='DELETE'?{}:await body(req);
+     if(path==='/api/domains'&&req.method==='GET'){
+      const rows=store.db.prepare('SELECT a.slug AS slug,d.id,d.hostname,d.kind,d.https,d.destination FROM app_domains d JOIN applications a ON a.id=d.app_id ORDER BY d.id DESC').all();
+      return send(res,200,{domains:rows});
+     }
+     const slug=path.split('/')[3];
+     if(req.method==='GET')return send(res,200,{domains:registry.domains(slug)});
+     if(req.method==='POST'){
+      const hostname=String(values.hostname||'').toLowerCase().replace(/\.$/,'');
+      const kind=values.kind==='redirect'?'redirect':'app';
+      const target=kind==='redirect'?String(values.destination||''):registry.application(slug)?.kind==='static'?join(config.workDirectory||'/var/lib/vps-manager-work',slug,'current'):'http://127.0.0.1:'+registry.application(slug).port;
+      const result=await workload.call('domain',{action:'enable',hostname,kind,target,https:!!values.https,staging:!!values.staging,email:values.email,serverIP:config.serverIP}).catch(error=>{throw fault(400,'domain_failed',error.message);});
+      const domain=registry.addDomain(slug,{hostname,kind,https:result.certificate,destination:String(values.destination||'')});
+      store.audit('domain.enable');
+      return send(res,201,{domain,result});
+     }
+     const domainId=path.split('/').pop();
+     const hostname=registry.removeDomain(slug,Number(domainId));
+     await workload.call('domain',{action:'disable',hostname}).catch(error=>{throw fault(400,'domain_failed',error.message);});
+     store.audit('domain.disable');
+     return send(res,200,{ok:true});
+    }
     throw fault(404,'not_implemented','This server operation is not connected yet.');
    }
    if(!['GET','HEAD'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
@@ -263,7 +319,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    let file;try{file=realpathSync(target);if(!file.startsWith(root+sep)||!statSync(file).isFile()||!types[extname(file)])file=null;}catch{file=null;}
    if(!file){if(path!=='/'&&path!=='/index.html')throw fault(404,'not_found','File not found.');res.setHeader('Content-Type','text/html; charset=utf-8');return res.end(req.method==='HEAD'?undefined:index);}
    if(path.startsWith('/_app/immutable/'))res.setHeader('Cache-Control','public,max-age=31536000,immutable');res.setHeader('Content-Type',types[extname(file)]);res.end(req.method==='HEAD'?undefined:readFileSync(file));
-  }catch(error){send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
+  }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
  return {server,store,close:()=>new Promise(resolve=>server.close(()=>{store.close();resolve();}))};

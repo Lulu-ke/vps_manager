@@ -18,7 +18,8 @@ export function createRegistry(store,{now=Date.now}={}){
  CREATE TABLE IF NOT EXISTS builds(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, revision_id INTEGER NOT NULL, job_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'queued', error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER);
  CREATE TABLE IF NOT EXISTS app_env(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, key TEXT NOT NULL, UNIQUE(app_id,key));
  CREATE TABLE IF NOT EXISTS app_volumes(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, name TEXT NOT NULL, UNIQUE(app_id,name));
- CREATE TABLE IF NOT EXISTS github_links(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL UNIQUE, repo TEXT NOT NULL, branch TEXT NOT NULL, has_token INTEGER NOT NULL DEFAULT 0, webhook_digest TEXT NOT NULL, deliveries TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);`);
+ CREATE TABLE IF NOT EXISTS github_links(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL UNIQUE, repo TEXT NOT NULL, branch TEXT NOT NULL, has_token INTEGER NOT NULL DEFAULT 0, webhook_digest TEXT NOT NULL, deliveries TEXT NOT NULL DEFAULT '[]', created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS app_domains(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, hostname TEXT UNIQUE NOT NULL, kind TEXT NOT NULL DEFAULT 'app', https TEXT NOT NULL DEFAULT 'none', destination TEXT NOT NULL, created_at INTEGER NOT NULL);`);
  const one=store.one,run=store.run;
  function application(slug){const app=one('SELECT * FROM applications WHERE slug=?',slug);if(!app)return null;return {...app,currentRevision:app.current_revision};}
  function listApplications(){return db.prepare('SELECT * FROM applications ORDER BY id').all().map(item=>({...item,currentRevision:item.current_revision}))}
@@ -145,5 +146,24 @@ function secretId(appId,key){return 'appenv.'+appId+'.'+key;}
    return true;
   });
  }
- return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery};
+ function domains(slug){
+  const app=application(slug);if(!app)return [];
+  return db.prepare('SELECT id,hostname,kind,https,destination,created_at AS createdAt FROM app_domains WHERE app_id=? ORDER BY id DESC').all(app.id);
+ }
+ function addDomain(slug,values){
+  const app=application(slug);if(!app)throw new Error('Unknown application.');
+  const existing=db.prepare('SELECT id FROM app_domains WHERE hostname=?').get(values.hostname);
+  if(existing)throw new Error('That hostname is already connected.');
+  db.prepare('INSERT INTO app_domains(app_id,hostname,kind,https,destination,created_at) VALUES(?,?,?,?,?,?)').run(app.id,values.hostname,values.kind||'app',values.https||'none',values.destination||'',Date.now());
+  return db.prepare('SELECT id,hostname,kind,https,destination FROM app_domains WHERE hostname=?').get(values.hostname);
+ }
+ function updateDomainCertificate(hostname,https){db.prepare('UPDATE app_domains SET https=? WHERE hostname=?').run(https,hostname);}
+ function removeDomain(slug,domainId){
+  const app=application(slug);if(!app)throw new Error('Unknown application.');
+  const row=db.prepare('SELECT hostname FROM app_domains WHERE id=? AND app_id=?').get(domainId,app.id);
+  if(!row)throw new Error('Unknown domain.');
+  db.prepare('DELETE FROM app_domains WHERE id=?').run(domainId);
+  return row.hostname;
+ }
+ return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery,domains,addDomain,updateDomainCertificate,removeDomain};
 }
