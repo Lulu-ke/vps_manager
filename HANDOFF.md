@@ -4,11 +4,13 @@ Repository: https://github.com/Lulu-ke/vps_manager. This is the approved SvelteK
 
 ## Current outcome and blocker
 
-The operator supplied GitHub and VPS credentials outside source. GitHub write access was verified. Direct SSH to `95.211.164.33:22` returned `Network is unreachable` before authentication. No VPS inspection, OS determination, installation, certificate issuance or administrator creation has occurred. Do not treat a built release as evidence of a successful server installation. A supported SSH-capable terminal is needed to run the published immutable bootstrap command and inspect its result. Do not route SSH through another runner to circumvent this workspace restriction.
+The operator supplied GitHub and VPS credentials outside source. GitHub write access was verified. Direct SSH to `95.211.164.33:22` returned `Network is unreachable` before authentication. The user subsequently connected from PowerShell and reported Ubuntu 26.04.1 LTS (x86_64, kernel 7.0.0-43, 98.33 GB root filesystem). Alpha.1 passed its archive checksum and stopped at the OS allowlist before package installation. No certificate or administrator has been created. Do not treat a built release as evidence of a successful server installation. A supported SSH-capable terminal is needed to run the published immutable bootstrap command and inspect its result. Do not route SSH through another runner to circumvent this workspace restriction.
 
 The private review site is the previously published UI at https://portside-vps-console.spiritedghat4.chatgpt.site. It has not been changed into the live server installation. The user-owned GitHub repository is the deployment source for the new server release.
 
-Published alpha: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.1. The exact bootstrap command is in `docs/SERVER_SETUP.md`; its commit is `400a90246752085e6c4707d1d2142d7cfa448866`. Both remote assets were fetched and verified. This is publication evidence, not host-installation evidence.
+Current release: https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.2. It adds Ubuntu 26.04 and point-release acceptance through the tested `installer/platform.sh` classifier; unsupported releases still fail. The new command is in `docs/SERVER_SETUP.md`. The older alpha.1 assets stay unchanged. A supported OS gate is not evidence that systemd, nginx or ACME have been verified on the actual VPS.
+
+The user-provided SSH ED25519 fingerprint is `SHA256:/9/mRoFH6fFmsJQb2VGIiTWn9XbWv8ErSbaMZ9zkCO8`; verify it when establishing an authorized connection.
 
 ## Implemented first slice
 

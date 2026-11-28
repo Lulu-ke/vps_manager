@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Initial supported profile: dedicated Debian 12/13 or Ubuntu 22.04/24.04 host, systemd, public IPv4.
+# Initial supported profile: dedicated Debian 12/13 or Ubuntu 22.04/24.04/26.04 host, systemd, public IPv4.
 set -euo pipefail
 umask 077
 server_ip='' check_only=0 source_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,7 +14,11 @@ done
 [[ $EUID -eq 0 ]] || { echo 'Run the installer as root.' >&2; exit 1; }
 [[ -f /etc/os-release && -d /run/systemd/system ]] || { echo 'A supported systemd Linux host is required.' >&2; exit 1; }
 . /etc/os-release
-case "$ID:$VERSION_ID" in debian:12|debian:13|ubuntu:22.04|ubuntu:24.04) ;; *) echo 'Supported: Debian 12/13, Ubuntu 22.04/24.04.' >&2; exit 1;; esac
+. "$source_dir/installer/platform.sh"
+if ! vps_manager_platform_supported "$ID" "$VERSION_ID"; then
+ printf 'Detected %s %s. Supported: Debian 12/13, Ubuntu 22.04/24.04/26.04.\n' "$ID" "$VERSION_ID" >&2
+ exit 1
+fi
 command -v python3 >/dev/null || { echo 'Install python3 before running this installer.' >&2; exit 1; }
 python3 - "$server_ip" <<'PY'
 import ipaddress,sys

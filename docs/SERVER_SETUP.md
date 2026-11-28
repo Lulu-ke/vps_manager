@@ -11,20 +11,20 @@ This release adds an actual Node.js control API and a constrained status agent t
 - Dashboard IP selection and persisted custom-domain requests. IP remains the only active origin in this release; DNS/HTTPS activation is pending and labelled accordingly.
 - AES-256-GCM secret-storage foundation with a separate 0600 master key. No operator credential import or public secret-retrieval API.
 - Independently authenticated local agent protocol, nonce/replay protection and a status-only operation. No root shell, Docker access or application execution endpoint.
-- Dedicated-host installer for Debian 12/13 and Ubuntu 22.04/24.04 on x86_64/arm64, preflight, private service accounts, systemd limits, nginx, verified Node archive, pinned Certbot and short-lived IP certificate renewal.
+- Dedicated-host installer for Debian 12/13 and Ubuntu 22.04/24.04/26.04 on x86_64/arm64, preflight, private service accounts, systemd limits, nginx, verified Node archive, pinned Certbot and short-lived IP certificate renewal.
 - A claim URL is printed only after normal trusted HTTPS validation succeeds. There is no insecure-certificate bypass.
 
 Everything else in the workspace remains labelled preview functionality. Browser file/cryptographic operations still work locally; application deployment, databases, mail, DNS, cron execution and terminals are not connected to the VPS. The live build isolates its preview storage key from the approved demo and uses the actual owner identity in the profile. MFA enrollment remains unavailable in this initial slice.
 
 ## Install and onboard
 
-The published alpha is [v0.1.0-alpha.1](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.1). Its remote archive and immutable bootstrap were downloaded again and verified against the locally built files.
+The published alpha is [v0.1.0-alpha.2](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.2). Its remote archive and immutable bootstrap were downloaded again and verified against the locally built files.
 
 After connecting to the VPS as root, download this exact bootstrap and run it:
 
 ```sh
 curl --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/400a90246752085e6c4707d1d2142d7cfa448866/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.2/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
@@ -37,7 +37,7 @@ The preflight stops for unsupported hosts, occupied ports 80/443 or an existing 
 
 After installation, open the private HTTPS claim URL printed in the terminal, create your own administrator/password and choose IP access or a pending dashboard domain. Do not paste the raw link into logs/issues. A replacement link can be issued with `sudo vps-manager claim` only while the server is unowned; this replaces previous claims. Once owned, that command only prints the ordinary sign-in URL. Account recovery is not implemented.
 
-A failed ACME request leaves the installation resumable. Resolve the reported reachability/challenge problem and rerun the same installer. Do not bypass browser certificate warnings. The initial release and systemd/nginx/ACME behavior have not yet been exercised on the actual VPS; this is an alpha release, not a verified production installation.
+A failed ACME request leaves the installation resumable. Resolve the reported reachability/challenge problem and rerun the same installer. Do not bypass browser certificate warnings. The user confirmed Ubuntu 26.04.1 LTS on x86_64; alpha.1 stopped at its OS allowlist before package installation. Alpha.2 adds 26.04 acceptance. Systemd/nginx/ACME behavior has not yet been exercised on this VPS; this is an alpha release, not a verified production installation.
 
 ## Layout
 
