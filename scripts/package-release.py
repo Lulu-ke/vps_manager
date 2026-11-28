@@ -2,7 +2,7 @@
 from pathlib import Path
 import hashlib,json,tarfile,shutil,sys
 root=Path(__file__).resolve().parent.parent
-version='0.1.0-alpha.20'
+version='0.1.0-alpha.21'
 staging=root/'release'/version
 if staging.exists():shutil.rmtree(staging)
 staging.mkdir(parents=True)

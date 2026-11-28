@@ -936,7 +936,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       store.audit('mail.forwarder_created');
       return send(res,201,{id:info.lastInsertRowid});
      }
-     const mailId=path.split('/')[3];
+     const mailId=path.split('/')[4];
      if(req.method==='DELETE'&&/^\/api\/mail\/mailboxes\/\d+$/.test(path)){
       const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(mailId);
       if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');

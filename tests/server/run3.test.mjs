@@ -19,7 +19,7 @@ function clientFor(control,cookieName='__Host-vps_session'){
   const response=await new Promise((resolve,reject)=>{
    const req=http.request(url+path,{method,headers:{host:'95.211.164.33','x-forwarded-proto':'https',origin:'https://95.211.164.33','content-type':'application/json',...(cookie?{cookie}:{}),...(csrf?{'x-csrf-token':csrf}:{}),...extra}},res=>{
     let text='';res.on('data',chunk=>text+=chunk);res.on('end',()=>resolve({status:res.statusCode,headers:{get:name=>{const value=res.headers[name.toLowerCase()];return Array.isArray(value)?value[0]:value;}},text}));
-   });req.on('error',reject);req.end(body===undefined?undefined:JSON.stringify(body));
+   });req.on('error',reject);req.end(method==='DELETE'||body===undefined?undefined:JSON.stringify(body));
   });
   let data;try{data=JSON.parse(response.text);}catch{data=response.text;}
   const fresh=response.headers.get('set-cookie');
@@ -232,6 +232,35 @@ test('mail domains, mailboxes, DKIM, quotas, forwarders, webmail and restore wor
   reopened.close();
  }finally{
   smtp.close();workload.close();
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('Run 3 regression: mailbox and domain deletion use the id segment, not the literal path part',async()=>{
+ const directory=mkdtempSync(join(work,'r3del-')),dataDir=join(directory,'data2');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:async(operation,payload)=>{if(operation==='mail'&&payload.action==='dkim.generate')return {ok:true,selector:payload.selector||'default',txtRecord:'v=DKIM1; k=rsa; p=audit-test-key'};return {ok:true};}}},{store});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Mail delete owner',email:'mail-delete-owner@example.org',password:'Mail-delete-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const domain=await browser.request('/api/mail/domains','POST',{domain:'delete-me.example.org',mxReviewed:true});
+  assert.equal(domain.status,201);
+  const mailbox=await browser.request('/api/mail/domains/'+domain.data.id+'/mailboxes','POST',{local:'gone',quotaMB:32,password:'Mailbox-delete-secret-1!'});
+  assert.equal(mailbox.status,201);
+  const removed=await browser.request('/api/mail/mailboxes/'+mailbox.data.id,'DELETE',{});
+  
+  assert.equal(removed.status,200,'mailbox deletion works with the real id segment: '+JSON.stringify(removed.data));
+  const removedDomain=await browser.request('/api/mail/domains/'+domain.data.id,'DELETE',{});
+  assert.equal(removedDomain.status,200,'domain deletion works with the real id segment');
+  const after=await browser.request('/api/mail');
+  assert.equal(after.data.domains.length,0,'the domain row is gone');
+ }finally{
   control.server.closeAllConnections();
   await control.close();
   rmSync(directory,{recursive:true,force:true});
