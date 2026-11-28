@@ -42,17 +42,17 @@ In the VPS shell, download the immutable alpha.9 bootstrap and run it:
 
 ```sh
 curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location \
-  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.9/installer/bootstrap.sh \
+  https://raw.githubusercontent.com/Lulu-ke/vps_manager/v0.1.0-alpha.10/installer/bootstrap.sh \
   -o /root/vps-manager-install.sh &&
 bash /root/vps-manager-install.sh --ip 95.211.164.33
 ```
 
 Replace the IP for another server. To run preflight only, add `--check` to the second command. The bootstrap still downloads/verifies its archive and uses temporary extraction, but preflight-only mode does not install packages or change persistent server configuration.
 
-The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.9) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
+The [published release](https://github.com/Lulu-ke/vps_manager/releases/tag/v0.1.0-alpha.10) and bootstrap were downloaded and verified against the built files. The bootstrap pins this archive SHA-256:
 
 ```text
-1ec2038d1c9591bdeeecc620e92155bc9dac1cdf7ee2a07c60f707c8b18f35c2
+786ef3bdff9f1591bea7b29ec03915031f30e0aa6323c980217358d59c0be769
 ```
 
 Releases are checksum-verified; a separate release-signing system is not implemented. Previous release assets stay unchanged.

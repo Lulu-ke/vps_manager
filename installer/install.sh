@@ -92,8 +92,8 @@ p=pathlib.Path('/etc/vps-manager/config.json')
 desired={'name':'Portside','serverIP':sys.argv[1],'dataDirectory':'/var/lib/vps-manager','staticDirectory':'/opt/vps-manager/current/build','controlSocket':'/run/vps-manager/control.sock','agentSocket':'/run/vps-manager-agent/agent.sock','agentKey':'/etc/vps-manager/agent.key','workloadSocket':'/run/vps-manager-workload/workload.sock','workloadKey':'/etc/vps-manager/workload.key','workDirectory':'/var/lib/vps-manager-work','appsDirectory':'/var/lib/vps-manager-apps'}
 if p.exists():
  old=json.loads(p.read_text());assert old['serverIP']==sys.argv[1], 'Changing the installed IP needs a separate migration.'
- if old.get('appsDirectory')!=desired['appsDirectory']:
-  merged={**old,'appsDirectory':desired['appsDirectory']}
+ if any(old.get(k)!=v for k,v in desired.items() if k!='serverIP'):
+  merged={**old,**{k:v for k,v in desired.items() if k not in old or k!='serverIP'}}
   staged=p.with_suffix('.new');staged.write_text(json.dumps(merged,indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
 else:
  staged=p.with_suffix('.new');staged.write_text(json.dumps(desired,indent=2)+'\n');os.chmod(staged,0o640);os.replace(staged,p)
