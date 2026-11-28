@@ -16,7 +16,7 @@ Updated 28 November 2026. Start with `HANDOFF.md` and `docs/SERVER_SETUP.md`.
 
 - [x] Reopen the control service/database and prove owner/session persistence in an automated restart test. (`tests/server/persistence.test.mjs`: onboarding through the real API, service stop, reopen over the same data directory, owner session/`ready`/vault secret survive; fresh sign-in works, forged cookie rejected.)
 - [x] Provide an operator health/renewal-check command that reports no credentials. (`vps-manager health` in alpha.4 prints counts, dates and booleans only; tests assert key/vault/identity material never appears.) Exercised on the host after the alpha.4 upgrade: `release 0.1.0-alpha.4`, both sockets present, agent authenticated, owner/`ready` intact, certificate 7 days remaining, timer `enabled`/`active`, zero warnings, exit 0.
-- [x] Confirm service-restart persistence on the VPS (2026-11-28): `systemctl restart` of control and agent services; owner, owner session, `ready` and audit rows identical before/after; `/api/setup/status` returned `ready`; journal shows clean stop/start. Sign-out/sign-in cycle still needs the administrator's own browser session.
+- [x] Confirm service-restart persistence on the VPS (2026-11-28): `systemctl restart` of control and agent services; owner, owner session, `ready` and audit rows identical before/after; `/api/setup/status` returned `ready`; journal shows clean stop/start. The owner separately confirmed sign-out/sign-in in their browser on 28 November 2026.
 - [x] Confirm authenticated agent response and renewal timer on the VPS (2026-11-28): the release's own `agentStatus` call against the installed socket returned live metrics with the installed key; a wrong-key control was rejected; `vps-manager-renew.timer` armed with 4-hour cadence.
 - [x] Rehearse certificate renewal on the VPS (2026-11-28): `certbot renew --dry-run` completed against the staging CA with "no renewal failures". This was a dry-run only; the actual unattended renewal stays unobserved until due (certificate expiry 2026-12-05).
 
@@ -38,7 +38,7 @@ Direct SSH works from the build workspace since the user supplied credentials on
 - [ ] Custom-domain validation/activation while retaining IP access and host-only sessions.
 - [ ] Actual hostname/DNS supplied by the user and domain HTTPS verified.
 
-No real dashboard hostname has been supplied yet. An asynchronous question was asked; keep IP access active meanwhile. Do not use example domains from prototype data.
+Reserved dashboard hostname: `server.billucsolutions.co.ke`. Owner instruction: keep server-IP access active; they want to configure the hostname manually while observing. Do not activate DNS/HTTPS or switch the dashboard origin automatically.
 
 ## 4. Real monitoring and first deployment
 
@@ -46,6 +46,10 @@ No real dashboard hostname has been supplied yet. An asynchronous question was a
 - [ ] Live dashboard/monitoring component with loading/error states and no sample metric fallback.
 - [x] First actual deployment path implemented: validated static bundles via the Deployments panel or `vps-manager app deploy`, nginx-served at `/apps/<slug>/` with atomic release swaps and history. (`tests/server/apps.test.mjs` + live harness deployment through the real API.)
 - [x] Updated immutable release installed; first application live. (2026-11-28: v0.1.0-alpha.8 installed; `first-app` deployed by CLI and served over HTTPS — root page and nested CSS verified, no-slash URL redirects; live measurements confirmed via the agent check.)
+
+## Five-run completion plan
+
+`FIVE_RUN_DELIVERY_PLAN.md` is the owner-requested plan for the remaining platform. Current focus: live monitoring-page wiring, followed by account recovery/optional MFA. Do not redo the completed alpha.8 backup and first-app work.
 
 ## Checkpoint discipline
 
