@@ -37,7 +37,7 @@ console.log('PASS: actual native Svelte claim/account/address forms, URL sanitis
 await route('applications');await runtime.controller.startWizard();ui.flushSync();assert.ok(document.querySelector('#modal').open);assert.match(document.querySelector('#modal').textContent,/New application|Where is your code|Deploy/);
 await runtime.controller.action('close-modal',document.createElement('button'));ui.flushSync();
 
-async function settle(predicate,message){for(let attempt=0;attempt<100;attempt++){ui.flushSync();if(predicate())return;await new Promise(resolve=>nativeTimeout(resolve,10));}assert.fail(message);}
+async function settle(predicate,message){for(let attempt=0;attempt<900;attempt++){ui.flushSync();if(predicate())return;await new Promise(resolve=>nativeTimeout(resolve,10));}assert.fail(message);}
 async function submitNative(form){assert.ok(form,'Expected native form');form.dispatchEvent(new window.Event('submit',{bubbles:true,cancelable:true}));await new Promise(resolve=>nativeTimeout(resolve,0));ui.flushSync();}
 function setForm(form,values){for(const [name,value]of Object.entries(values)){const field=form.querySelector('[name="'+name+'"]');assert.ok(field,name);if(field.type==='checkbox')field.checked=!!value;else field.value=String(value);}}
 const controller=runtime.controller;

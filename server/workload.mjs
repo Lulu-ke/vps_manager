@@ -371,6 +371,7 @@ const operations={
     if(result.status!==0&&/peer authentication|role .* does not exist/i.test(result.stderr||'')){
      const escalated=spawnSync('runuser',['-u','postgres','--',host,'-Atc',sql],{encoding:'utf8',timeout:30_000});
      if(escalated.status===0)result=escalated;
+     else if(escalated.stderr)result={status:escalated.status,stdout:escalated.stdout,stderr:escalated.stderr.split('\n').filter(line=>!/pam_keyinit|could not change directory|runuser:/i.test(line)).join('\n')||escalated.stderr};
     }
     if(result.status!==0)throw new Error((result.stderr||'Database command failed').split('\n')[0]);
     return result.stdout.trim();};
