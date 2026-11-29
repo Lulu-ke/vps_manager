@@ -267,7 +267,7 @@ function sieveMessage(text){
 export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c,host),health=healthCheck,users=ensureUser,ctl=(operation,args)=>defaultCtl(operation,args),workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
- const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
+ const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('daemon-reload');ctl('restart','vps-app-'+slug);};
  const launch=startProcess||defaultStart;
  const used=new Map();
  function materialize(slug,revision,files){
