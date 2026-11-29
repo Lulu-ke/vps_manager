@@ -29,6 +29,23 @@
   catch(problem){error=(problem as Error).message;}
  }
  async function closeTab(index:number){tabs=tabs.filter((_,position)=>position!==index);active=Math.min(active,tabs.length-1);}
+ let fileInput:HTMLInputElement|null=null;
+ async function upload(){
+  const files=fileInput?.files;
+  if(!files||!files.length){error='Choose a file first.';return;}
+  busy=true;error='';notice='';
+  try{
+   for(const file of Array.from(files)){
+    const buffer=new Uint8Array(await file.arrayBuffer());
+    let binary='';for(let index=0;index<buffer.length;index+=0x8000)binary+=String.fromCharCode(...buffer.subarray(index,index+0x8000));
+    const contentB64=btoa(binary);
+    await api('/api/files/upload','POST',{root,path:join(path,file.name),contentB64});
+   }
+   notice=`Uploaded ${files.length} file${files.length>1?'s':''} to ${path}.`;
+   await load();
+  }catch(problem){error=(problem as Error).message;}
+  finally{busy=false;if(fileInput)fileInput.value='';}
+ }
  async function act(action:string){
   if(!selected&&!newName){error='Select an entry or type a name first.';return;}
   busy=true;error='';
@@ -72,6 +89,8 @@
     <input bind:value={newName} placeholder="name for new file/folder/extract target" aria-label="New name">
     <button class="button small" disabled={busy} onclick={()=>act('write')}>New file</button>
     <button class="button small" disabled={busy} onclick={()=>act('mkdir')}>New folder</button>
+    <button class="button small" disabled={busy} onclick={()=>fileInput?.click()}>Upload files</button>
+    <input type="file" multiple bind:this={fileInput} hidden onchange={upload} aria-label="Upload files to this folder">
     <button class="button small" disabled={busy||!selected} onclick={()=>act('rename')}>Rename to ↑</button>
     <button class="button small" disabled={busy||!selected} onclick={()=>{if(window.confirm('Delete '+selected+' from the server?'))act('delete');}}>Delete selected</button>
     <button class="button small" disabled={busy||!selected} onclick={()=>act('extract')}>Extract archive ↑</button>

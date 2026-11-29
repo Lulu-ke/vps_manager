@@ -365,7 +365,15 @@ const operations={
    if(!/^[a-z][a-z0-9_]{0,62}$/.test(name))throw new Error('Database names start with a letter and use letters, digits and underscores.');
    if(!/^[a-z][a-z0-9_]{0,62}$/.test(user))throw new Error('Database users start with a letter and use letters, digits and underscores.');
    const host=engine==='mysql'?binaries.mysql:binaries.psql;
-   const run=sql=>{const result=engine==='mysql'?spawnSync(host,['-N','-B','-e',sql],{encoding:'utf8',timeout:30_000}):spawnSync(host,['-Atc',sql],{encoding:'utf8',timeout:30_000});if(result.status!==0)throw new Error((result.stderr||'Database command failed').split('\n')[0]);return result.stdout.trim();};
+   const run=sql=>{
+    if(engine==='mysql'){const result=spawnSync(host,['-N','-B','-e',sql],{encoding:'utf8',timeout:30_000});if(result.status!==0)throw new Error((result.stderr||'Database command failed').split('\n')[0]);return result.stdout.trim();}
+    let result=spawnSync(host,['-Atc',sql],{encoding:'utf8',timeout:30_000});
+    if(result.status!==0&&/peer authentication|role .* does not exist/i.test(result.stderr||'')){
+     const escalated=spawnSync('runuser',['-u','postgres','--',host,'-Atc',sql],{encoding:'utf8',timeout:30_000});
+     if(escalated.status===0)result=escalated;
+    }
+    if(result.status!==0)throw new Error((result.stderr||'Database command failed').split('\n')[0]);
+    return result.stdout.trim();};
    const action=values.action;
    if(action==='list'){
     const names=engine==='mysql'?run('SHOW DATABASES').split('\n').filter(n=>n&&!['information_schema','performance_schema','mysql','sys'].includes(n)):[]
@@ -394,8 +402,9 @@ const operations={
     return {ok:true};
    }
    if(action==='webtools'){
-    const listening=port=>{const result=spawnSync('/bin/sh',['-c','ss -ltn 2>/dev/null | grep -q ":'+port+' " && echo yes'],{encoding:'utf8',timeout:5_000});return result.stdout.trim()==='yes';};
-    return {ok:true,phpmyadmin:listening(8406),adminer:listening(8406),pgadmin:listening(8405)};
+    const net=await import('node:net');
+    const listening=port=>new Promise(resolve=>{const socket=net.default.connect({host:'127.0.0.1',port},()=>{socket.destroy();resolve(true);});socket.on('error',()=>resolve(false));socket.setTimeout(1200,()=>{socket.destroy();resolve(false);});});
+    return {ok:true,phpmyadmin:await listening(8406),adminer:await listening(8406),pgadmin:await listening(8405)};
    }
    throw new Error('Unknown database operation.');
   },
@@ -500,6 +509,13 @@ const operations={
     if(target===rootPath)throw new Error('The root folder cannot be deleted.');
     rmSync(target,{recursive:true,force:true});
     return {ok:true};
+   }
+   if(action==='upload'){
+    if(typeof values.contentB64!=='string'||values.contentB64.length>10*1024*1024)throw new Error('Uploads are limited to about 7 MB.');
+    if(target===rootPath)throw new Error('Choose a file name.');
+    mkdirSync(dirname(target),{recursive:true});
+    writeFileSync(target,Buffer.from(values.contentB64,'base64'),{mode:0o640});
+    return {ok:true,path:String(values.path),size:statSync(target).size};
    }
    if(action==='extract'){
     if(!existsSync(target)||!statSync(target).isFile())throw new Error('That archive does not exist on the server.');

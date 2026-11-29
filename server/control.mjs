@@ -413,7 +413,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const workRootPath=resolve(config.workDirectory||'/var/lib/vps-manager-work');
      const roots=[{id:'apps',label:'Application files',path:workRootPath},{id:'storage',label:'Persistent storage',path:resolve('/srv/vps-manager-storage')}];
      if(req.method==='GET'&&path==='/api/files/roots')return send(res,200,{roots:roots.map(item=>({id:item.id,label:item.label}))});
-     const values=req.method==='GET'?Object.fromEntries(url.searchParams):await body(req,4*1024*1024);
+     const values=req.method==='GET'?Object.fromEntries(url.searchParams):await body(req,16*1024*1024);
      const chosen=roots.find(item=>item.id===values.root);
      if(!chosen)throw fault(400,'unknown_root','Choose a file root.');
      if(req.method==='GET'&&path==='/api/files/list'||req.method==='GET'&&path==='/api/files/content'||req.method==='GET'&&path==='/api/files/download'){
@@ -424,6 +424,11 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
        return res.end(readFileSync(target));
       }
       return send(res,200,operation);
+     }
+     if(req.method==='POST'&&path==='/api/files/upload'){
+      const result=await workload.call('files',{action:'upload',root:chosen.path,path:String(values.path||''),contentB64:String(values.contentB64||'')}).catch(error=>{throw fault(400,'file_operation_failed',error.message);});
+      store.audit('files.upload');
+      return send(res,201,result);
      }
      if(req.method==='POST'&&path==='/api/files/op'){
       const result=await workload.call('files',{action:String(values.action||''),root:chosen.path,path:String(values.path||''),to:values.to,content:values.content}).catch(error=>{throw fault(400,'file_operation_failed',error.message);});
@@ -443,6 +448,17 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       if(tools.adminer)webtools.adminer='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/adminer/';
       if(tools.pgadmin)webtools.pgadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8405/';
       return send(res,200,{databases:rows.map(row=>({...row,passwordSet:Boolean(store.getSecret('database.'+row.id))})),webtools});
+     }
+     if(req.method==='POST'&&/^\/api\/databases\/\d+\/password$/.test(path)){
+      const id=path.split('/')[3];
+      const meta=store.db.prepare('SELECT engine,name,user FROM databases WHERE id=?').get(id);
+      if(!meta)throw fault(404,'unknown_database','Unknown database.');
+      const password=String(values.password||'');
+      if(password.length<10)throw fault(400,'weak_password','Use at least 10 characters.');
+      await workload.call('databases',{engine:meta.engine,name:meta.name,user:meta.user,password,action:'password'}).catch(error=>{throw fault(400,'database_failed',error.message);});
+      store.setSecret('database.'+id,password);
+      store.audit('database.password_rotated');
+      return send(res,200,{ok:true});
      }
      if(req.method==='POST'){
       const engine=String(values.engine||'');
