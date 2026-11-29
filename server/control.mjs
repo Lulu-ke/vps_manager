@@ -95,6 +95,11 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   const zones=registry.dnsZones().map(entry=>{const full=registry.dnsZone(entry.id);return {zone:full.zone,records:full.records};});
   await workload.call('dns.sync',{serverIP:config.serverIP,zones}).catch(error=>{throw fault(502,'dns_sync_failed',error.message);});
  }
+ async function disableApplicationDomains(slug){
+  const rows=store.db.prepare('SELECT d.hostname FROM app_domains d JOIN applications a ON a.id=d.app_id WHERE a.slug=?').all(slug);
+  for(const row of rows){await workload.call('domain',{action:'disable',hostname:row.hostname}).catch(()=>{});}
+  store.db.prepare('DELETE FROM app_domains WHERE app_id=(SELECT id FROM applications WHERE slug=?)').run(slug);
+ }
  async function syncApplicationNginx(){
   const servers=registry.listApplications().map(app=>({slug:app.slug,port:app.port,serverIP:config.serverIP,kind:app.kind,root:join(workRoot,app.slug,'current')}));
   await workload.call('nginx.sync',{servers,serverIP:config.serverIP});
@@ -409,6 +414,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       for(const item of Array.isArray(values.env)?values.env.slice(0,64):[])registry.setEnv(app.slug,String(item.key||''),String(item.value??''));
       job=registry.enqueueBuild(app.slug,'upload',plan.steps,plan.execStart);
      }catch(error){
+      try{if(app)await disableApplicationDomains(app.slug).catch(()=>{});}catch{}
       try{if(app)await workload.call('app.delete',{slug:app.slug}).catch(()=>{});}catch{}
       try{if(app)registry.deleteApplication(app.slug);}catch{}
       throw fault(400,'invalid_application',error.message);
@@ -451,6 +457,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const app=registry.application(slug);if(!app)throw fault(404,'unknown_application','No such application.');
      if(!['start','stop','restart','delete'].includes(values.action))throw fault(400,'invalid_action','Unknown lifecycle action.');
      if(values.action==='delete'){
+      await disableApplicationDomains(slug).catch(()=>{});
       await workload.call('app.delete',{slug}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});
       registry.deleteApplication(slug);await syncApplicationNginx().catch(()=>{});
       store.audit('app.deleted');return send(res,200,{ok:true,slug});

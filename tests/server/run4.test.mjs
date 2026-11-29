@@ -483,3 +483,42 @@ test('Run 4: dashboard domain activation — resolve check, issuance, failure pa
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+test('Run 4: app delete disables connected domains and cleans rows',async()=>{
+ const directory=mkdtempSync(join(work,'r4del-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const calls=[];let appRow=null;
+ const workload={call:async(operation,payload)=>{
+  calls.push([operation,payload]);
+  if(operation==='build.start')return {ok:true};
+  if(operation==='domain'&&payload.action==='disable')return {ok:true};
+  return {ok:true};
+ }};
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({services:[]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Delete owner',email:'delete-owner@example.org',password:'Delete-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const created=await browser.request('/api/applications','POST',{slug:'doomed',framework:'static',files:[{path:'index.html',content:'<html>bye</html>'}]});
+  assert.ok([200,201,202].includes(created.status),'app created');
+  appRow=store.one('SELECT id FROM applications WHERE slug=?','doomed');
+  assert.ok(appRow,'app row exists');
+  store.run('INSERT INTO app_domains(app_id,hostname,kind,https,destination,created_at) VALUES(?,?,?,?,?,?)',appRow.id,'doomed.example-ke.co.ke','app','none','',Date.now());
+  const listed=await browser.request('/api/domains');
+  assert.ok(listed.status===200&&JSON.stringify(listed.data).includes('doomed.example-ke.co.ke'),'domain listed before delete');
+  const removed=await browser.request('/api/applications/doomed/lifecycle','POST',{action:'delete'});
+  assert.equal(removed.status,200,'app deleted');
+  const disabled=calls.filter(([operation,payload])=>operation==='domain'&&payload.action==='disable'&&payload.hostname==='doomed.example-ke.co.ke');
+  assert.equal(disabled.length,1,'the domain vhost was disabled exactly once on delete');
+  const after=await browser.request('/api/domains');
+  assert.equal(JSON.stringify(after.data).includes('doomed.example-ke.co.ke'),false,'domain row removed with the app');
+  assert.ok(calls.some(([operation,payload])=>operation==='app.delete'&&payload.slug==='doomed'),'workload app.delete ran');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
