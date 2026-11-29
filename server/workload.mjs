@@ -70,7 +70,7 @@ WantedBy=multi-user.target
 `,{mode:0o644});
  systemctl('daemon-reload');
 }
-function writeZoneFiles(values){
+function writeZoneFiles(values,host={}){
  const zoneDir=host?.dnsZoneDir||'/etc/bind/zones';
  const confPath=host?.dnsConfPath||'/etc/bind/named.conf.local';
  const execSync=host?.dnsExec||((command)=>spawnSync('/bin/sh',['-lc',command],{timeout:30_000}));
@@ -101,7 +101,7 @@ function writeZoneFiles(values){
  execSync('rndc reconfig 2>/dev/null || systemctl reload bind9 2>/dev/null || systemctl reload named 2>/dev/null || true');
  return {ok:true,zoneFile,records:records.length};
 }
-function removeZoneFiles(zone){
+function removeZoneFiles(zone,host={}){
  const zoneDir=host?.dnsZoneDir||'/etc/bind/zones';
  const confPath=host?.dnsConfPath||'/etc/bind/named.conf.local';
  const execSync=host?.dnsExec||((command)=>spawnSync('/bin/sh',['-lc',command],{timeout:30_000}));
@@ -188,7 +188,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=writeZoneFiles,zoneRemove=removeZoneFiles,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>writeZoneFiles(values,host),zoneRemove=(zone)=>removeZoneFiles(zone,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
