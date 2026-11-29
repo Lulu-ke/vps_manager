@@ -33,7 +33,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  const csp=`default-src 'self'; script-src 'self' ${hashes.join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
  let hashing=false;const dummyPromise=hashPassword('unavailable-owner-account-password');
  const registry=createRegistry(store);
- const workload=config.workload||{call:(operation,payload)=>workloadCall(config.workloadSocket,readFileSync(config.workloadKey),operation,payload)};
+ const workload=config.workload||{call:(operation,payload,options)=>workloadCall(config.workloadSocket,readFileSync(config.workloadKey),operation,payload,options)};
  async function runJob(job,attempt=0){
   const startedAt=Date.now();
   const runInfo=store.run('INSERT INTO job_runs(job_id,started_at,status) VALUES(?,?,?)',job.id,startedAt,'running');
@@ -79,7 +79,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    while(pending.length){
     const job=pending.shift();
     let result=null;
-    try{result=await workload.call(job.payload.repo?'build.github':'build.start',job.payload);}
+    try{result=await workload.call(job.payload.repo?'build.github':'build.start',job.payload,{timeout:15*60_000});}
     catch(error){result={ok:false,error:error.message};}
     const app=registry.finishBuild(job.jobId,result.ok!==false&&result.ok===true?true:false,result.ok===true?null:result.error||'The build did not complete.');
     if(!app||app.status!=='live')try{await syncApplicationNginx();}catch{}

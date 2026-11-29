@@ -16,6 +16,7 @@ const MANIFESTS=[
   startCmd:null,
   env:[
    {key:'N8N_PORT',valueFrom:'port'},
+   {key:'N8N_HOST',value:'127.0.0.1'},
    {key:'N8N_USER_FOLDER',valueFrom:'userFolder'},
    {key:'GENERIC_TIMEZONE',value:'UTC'},
    {key:'N8N_RUNNERS_ENABLED',value:'false'},
@@ -36,6 +37,7 @@ const MANIFESTS=[
   startCmd:'node app/server.js',
   env:[
    {key:'NODE_ENV',value:'production'},
+   {key:'HOSTNAME',value:'127.0.0.1'},
    {key:'NODE_OPTIONS',value:'--max-old-space-size=320'}
   ],
   envFromDatabase:'DATABASE_URL',

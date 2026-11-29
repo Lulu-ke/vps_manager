@@ -75,7 +75,7 @@ function syncNginx(values){
   if(!SLUG.test(item.slug)||!Number.isInteger(item.port)||item.port<PORT_RANGE[0]||item.port>PORT_RANGE[1])throw new Error('Invalid server entry.');
   const cert='/etc/letsencrypt/live/vps-manager-ip/fullchain.pem',key='/etc/letsencrypt/live/vps-manager-ip/privkey.pem';
   config+=`server {
- listen ${item.port} ssl;
+ listen ${item.serverIP}:${item.port} ssl;
  server_name ${item.serverIP};
  ssl_certificate ${cert};
  ssl_certificate_key ${key};
