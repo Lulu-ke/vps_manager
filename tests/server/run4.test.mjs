@@ -431,3 +431,51 @@ test('Run 4: update announcement on version bump, crash report rate limit, daily
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+test('Run 4: dashboard domain activation — resolve check, issuance, failure paths',async()=>{
+ const directory=mkdtempSync(join(work,'r4dash-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const calls=[];let resolveThis=true,issueOk=true;
+ const workload={call:async(operation,payload)=>{
+  calls.push([operation,payload]);
+  if(operation==='domain'&&payload.action==='resolve')return {ok:true,addresses:['95.211.164.33'],thisServer:resolveThis};
+  if(operation==='dashboard.domain')return issueOk?{ok:true,certificate:'issued'}:(()=>{throw new Error('The certificate for '+payload.domain+' could not be issued: timeout during validation');})();
+  return {ok:true};
+ }};
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({services:[]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Domain owner',email:'domain-owner@example.org',password:'Domain-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const none=await browser.request('/api/settings/dashboard-address/activate','POST',{});
+  assert.equal(none.status,400,'activation without a saved hostname is refused');
+  const saved=await browser.request('/api/settings/dashboard-address','PUT',{mode:'domain',domain:'server.example-ke.co.ke'});
+  assert.equal(saved.status,200,'hostname request saved');assert.equal(saved.data.verification,'pending_dns');
+  resolveThis=false;
+  const wrong=await browser.request('/api/settings/dashboard-address/activate','POST',{});
+  assert.equal(wrong.status,400,'DNS mismatch refused');assert.match(wrong.data.message,/does not resolve to this server/);
+  resolveThis=true;
+  const activated=await browser.request('/api/settings/dashboard-address/activate','POST',{});
+  assert.equal(activated.status,200,'activation succeeds when DNS points here');assert.equal(activated.data.verification,'active');
+  assert.equal(activated.data.activeURL,'https://server.example-ke.co.ke');
+  const dnsOps=calls.filter(([operation,payload])=>operation==='dashboard.domain'&&payload.activate===true);
+  assert.equal(dnsOps.length,1,'workload dashboard.domain issued once');
+  const address=await browser.request('/api/settings/dashboard-address');
+  assert.equal(address.data.verification,'active','activated address persists');
+  // certbot failure -> address recorded as failed, IP access preserved
+  issueOk=false;
+  await browser.request('/api/settings/dashboard-address','PUT',{mode:'domain',domain:'server.example-ke.co.ke'});
+  const failed=await browser.request('/api/settings/dashboard-address/activate','POST',{});
+  assert.equal(failed.status,502,'certificate failure surfaces as 502');
+  const afterFail=await browser.request('/api/settings/dashboard-address');
+  assert.equal(afterFail.data.verification,'failed:certificate','failure recorded on the address');
+  assert.match(afterFail.data.problem,/could not be issued/);
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});

@@ -70,6 +70,71 @@ WantedBy=multi-user.target
 `,{mode:0o644});
  systemctl('daemon-reload');
 }
+function writeDashboardDomain(values,host={}){
+ const sitePath=host?.dashboardSitePath||'/etc/nginx/sites-available/vps-manager-domain';
+ const enabledPath='/etc/nginx/sites-enabled/vps-manager-domain';
+ const socketPath=host?.controlSocketPath||'/run/vps-manager/control.sock';
+ const acmeRoot='/var/lib/vps-manager-acme';
+ const exec=host?.nginxExec||((command)=>spawnSync('/bin/sh',['-lc',command],{timeout:30_000}));
+ const domain=String(values.domain||'').toLowerCase();
+ if(!/^([a-z0-9-]{1,63}\.)+[a-z]{2,63}$/.test(domain))throw new Error('Invalid dashboard hostname.');
+ if(values.activate===false){
+  try{rmSync(sitePath,{force:true});}catch{}
+  try{rmSync(enabledPath,{force:true});}catch{}
+  exec('nginx -t 2>/dev/null && systemctl reload nginx 2>/dev/null; true');
+  return {ok:true};
+ }
+ const block=[
+  'server {',
+  ' listen 80;',
+  ' server_name '+domain+';',
+  ' access_log off;',
+  ' client_max_body_size 32m;',
+  ' add_header X-Content-Type-Options nosniff always;',
+  ' add_header Referrer-Policy no-referrer always;',
+  ' location ^~ /.well-known/acme-challenge/ { root '+acmeRoot+'; default_type text/plain; }',
+  ' location ~ ^/apps/(?<app_slug>[^/]+)(?<app_path>/.*)?$ {',
+  '  alias /var/lib/vps-manager-apps/$app_slug/current$app_path;',
+  '  index index.html;',
+  ' }',
+  ' location ^~ /api/ {',
+  '  proxy_pass http://unix:'+socketPath+';',
+  '  proxy_set_header Host '+domain+';',
+  '  proxy_set_header X-Forwarded-Proto https;',
+  '  proxy_set_header X-Real-IP $remote_addr;',
+  '  proxy_read_timeout 60s;',
+  ' }',
+  ' location / {',
+  '  proxy_pass http://unix:'+socketPath+';',
+  '  proxy_set_header Host '+domain+';',
+  '  proxy_set_header X-Forwarded-Proto https;',
+  '  proxy_set_header X-Real-IP $remote_addr;',
+  '  proxy_read_timeout 20s;',
+  ' }',
+  '}',
+  '',
+ ].join('\n');
+ writeFileSync(sitePath,block,{mode:0o644});
+ try{if(!existsSync(enabledPath))symlinkSync(sitePath,enabledPath);}catch{}
+ const test=exec('nginx -t');
+ if(test.status!==0)throw new Error('The dashboard domain configuration failed the nginx test.');
+ exec('systemctl reload nginx');
+ let hasAccount=true;
+ try{hasAccount=readdirSync('/etc/letsencrypt/accounts/acme-v02').length>0;}catch{hasAccount=false;}
+ const args=['--nginx','-d',domain,'--non-interactive','--agree-tos'];
+ if(!hasAccount)args.push('--register-unsafely-without-email');
+ const certResult=spawnSync(host?.certbotBin||'/opt/vps-manager/certbot/bin/certbot',args,{timeout:120_000});
+ if(certResult.status!==0){
+  // roll the domain vhost back out so the dashboard stays IP-only
+  try{rmSync(sitePath,{force:true});}catch{}
+  try{rmSync(enabledPath,{force:true});}catch{}
+  exec('nginx -t 2>/dev/null && systemctl reload nginx 2>/dev/null; true');
+  throw new Error('The certificate for '+domain+' could not be issued: '+String(certResult.stderr||certResult.stdout||'').slice(-200));
+ }
+ exec('systemctl reload nginx');
+ return {ok:true,domain,certificate:'issued'};
+}
+
 function syncDnsZones(values,host={}){
  const zoneDir=host?.dnsZoneDir||'/etc/bind/zones';
  const includePath=host?.dnsConfPath||'/etc/bind/named.conf.portside';
@@ -178,7 +243,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
@@ -330,6 +395,9 @@ const operations={
    if(!SLUG.test(values.slug)||!['start','stop','restart'].includes(values.action))throw new Error('Invalid appctl request.');
    ctl(values.action,'vps-app-'+values.slug);
    return {ok:true};
+  },
+  async 'dashboard.domain'(values){
+   return dashboardWriter(values,host);
   },
   async 'dns.sync'(values){
    if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(values.serverIP||''))throw new Error('Invalid server IP for DNS glue records.');

@@ -605,9 +605,34 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(405,'method_not_allowed','Unsupported method.');
     }
+    if(path==='/api/settings/dashboard-address/activate'&&req.method==='POST'){
+     requireSession(req,'owner',true);
+     const current=address();
+     if(current.mode!=='domain'||!current.requestedDomain)throw fault(400,'no_domain_request','Save a custom hostname first, then activate it.');
+     const domain=current.requestedDomain;
+     let resolution=null;
+     try{resolution=await workload.call('domain',{action:'resolve',hostname:domain,serverIP:config.serverIP});}
+     catch(error){throw fault(502,'dns_check_failed',error.message);}
+     if(!resolution||resolution.thisServer!==true)throw fault(400,'domain_not_pointing','The hostname does not resolve to this server yet. Add an A record for '+domain+' pointing at '+config.serverIP+'.');
+     let result;
+     try{result=await workload.call('dashboard.domain',{domain,activate:true});}
+     catch(error){
+      const stored=dashboardAddress({mode:'domain',domain},config.serverIP);
+      stored.verification='failed:certificate';stored.problem=error.message;
+      store.run('UPDATE settings SET address=? WHERE id=1',JSON.stringify(stored));
+      store.audit('dashboard.address_failed');
+      throw fault(502,'certificate_failed',error.message);
+     }
+     const activated={mode:'domain',serverIP:config.serverIP,activeURL:'https://'+domain,requestedDomain:domain,verification:'active',problem:null};
+     store.run('UPDATE settings SET address=? WHERE id=1',JSON.stringify(activated));
+     store.audit('dashboard.address_activated');
+     return send(res,200,activated);
+    }
     if(path==='/api/dns'&&req.method==='GET'){
      requireSession(req,'owner');
-     return send(res,200,{zones:registry.dnsZones(),nameservers:['ns1.'+(config.dashboardDomain||'set-domain.example'),'ns2.'+(config.dashboardDomain||'set-domain.example')],serverIP:config.serverIP});
+     const dash=address();
+     const hostDomain=dash.mode==='domain'&&dash.verification==='active'?dash.requestedDomain:null;
+     return send(res,200,{zones:registry.dnsZones(),nameservers:['ns1.'+(hostDomain||'set-domain.example'),'ns2.'+(hostDomain||'set-domain.example')],serverIP:config.serverIP});
     }
     if(path==='/api/dns/zones'&&req.method==='POST'){
      requireSession(req,'owner',true);
