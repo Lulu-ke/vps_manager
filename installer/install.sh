@@ -266,6 +266,10 @@ MILENV
  postconf -e "virtual_mailbox_domains=/etc/vps-manager/mail-domains" 2>/dev/null || true
  postconf -e "virtual_mailbox_base=/var/vmail" 2>/dev/null || true
  postconf -e "virtual_mailbox_maps=hash:/etc/vps-manager/mail-maps" 2>/dev/null || true
+ touch /etc/vps-manager/mail-aliases
+ postmap /etc/vps-manager/mail-aliases 2>/dev/null || true
+ chmod 0644 /etc/vps-manager/mail-aliases /etc/vps-manager/mail-aliases.db 2>/dev/null || true
+ postconf -e "virtual_alias_maps=hash:/etc/vps-manager/mail-aliases" 2>/dev/null || true
  postconf -e "virtual_uid_maps=static:5000" 2>/dev/null || true
  postconf -e "virtual_gid_maps=static:5000" 2>/dev/null || true
  postconf -e "mynetworks=127.0.0.0/8 [::1]/128" 2>/dev/null || true

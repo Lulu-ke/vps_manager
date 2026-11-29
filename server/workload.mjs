@@ -707,7 +707,7 @@ const operations={
     const local=String(values.local||'').toLowerCase().replace(/[^a-z0-9._-]/g,'');
     const boxRoot=join(vroot,domain,local);
     if(!boxRoot.startsWith(vroot+sep))throw new Error('Invalid mailbox.');
-    const target=join(boxRoot,'.dovecot.sieve');
+    const target=join(boxRoot,'.autorespond.json');
     if(values.action==='autorespond.read'){
      let enabled=false,message='';
      try{const sieveText=readFileSync(target,'utf8');enabled=true;message=sieveMessage(sieveText);}catch{}
@@ -912,7 +912,34 @@ const operations={
     writeFileSync(join(folderPath,'cur',name),content,{mode:0o600});
     return {ok:true,file:name};
    }
-   if(action==='domain.remove'){
+   if(action==='alias.set'||action==='alias.remove'){
+    const aliasesPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-aliases');
+    mkdirSync(dirname(aliasesPath),{recursive:true});
+    const address=String(values.address||'').toLowerCase();
+    if(!/^[a-z0-9._-]+@[a-z0-9.-]+$/.test(address))throw new Error('Invalid alias address.');
+    const destination=String(values.destination||'').toLowerCase();
+    let lines=existsSync(aliasesPath)?readFileSync(aliasesPath,'utf8').split('\n').filter(Boolean):[];
+    lines=lines.filter(line=>line.split(/\s+/)[0]!==address);
+    if(action==='alias.set'){
+     if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(destination))throw new Error('Invalid forwarder destination.');
+     lines.push(address+'  '+destination);
+    }
+    writeFileSync(aliasesPath,lines.length?lines.join('\n')+'\n':'',{mode:0o644});
+    spawnSync('postmap',[aliasesPath],{timeout:15_000});
+    spawnSync('chmod',['0644',aliasesPath,aliasesPath+'.db'],{timeout:10_000});
+    return {ok:true};
+   }
+  if(action==='notify.send'){
+    const to=String(values.to||'');
+    if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(to))throw new Error('Invalid notification address.');
+    const subject=String(values.subject||'Notification').replace(/[\r\n]/g,' ').slice(0,200);
+    const body=String(values.body||'').slice(0,8000);
+    const message=['From: '+to,'To: '+to,'Subject: '+subject,'Content-Type: text/plain; charset=utf-8','',body].join('\n');
+    const sent=spawnSync('/usr/sbin/sendmail',['-t'],{input:message,timeout:30_000});
+    if(sent.status!==0)throw new Error('The mail system refused the notification.');
+    return {ok:true};
+   }
+  if(action==='domain.remove'){
     const domainsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-domains');
     if(existsSync(domainsPath)){
      const mailDomain=String(values.domain||'').toLowerCase();

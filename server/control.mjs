@@ -116,10 +116,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    const now=Date.now(),last=alertMailStamp.get(rule)||0;
    if(now-last<60*60*1000)return;
    alertMailStamp.set(rule,now);
-   const body=['From: '+settings.email,'To: '+settings.email,'Subject: ['+(config.name||'Portside')+'] '+severity+': '+rule,'Content-Type: text/plain; charset=utf-8','',''+message,'','Sent automatically by your server manager. Configure in Settings > Server.'].join('\n');
-   const child=spawn('/usr/sbin/sendmail',['-t'],{stdio:['pipe','ignore','ignore']});
-   child.stdin.on('error',()=>{});
-   child.stdin.end(body);
+   const body=['A ' + severity + ' alert fired on your server.','',''+message,'','Sent automatically by your server manager. Configure in Settings > Server.'].join('\n');
+   workload.call('mail',{action:'notify.send',to:settings.email,subject:'['+(config.name||'Portside')+'] '+severity+': '+rule,body}).catch(()=>{});
   }catch{}
  }
  async function evaluateAlerts(){
@@ -982,6 +980,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       let current=destination;
       for(let hop=0;hop<8;hop++){current=route(current);if(!current)break;if(current===source+'@'+domainRow.domain)throw fault(400,'forwarder_loop','That forwarder would create a delivery loop.');}
       const info=store.run('INSERT INTO mail_forwarders(domain_id,source,destination,created_at) VALUES(?,?,?,?)',domainRow.id,source,destination,Date.now());
+      await workload.call('mail',{action:'alias.set',address:source+'@'+domainRow.domain,destination}).catch(()=>{});
       store.audit('mail.forwarder_created');
       return send(res,201,{id:info.lastInsertRowid});
      }
@@ -996,6 +995,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       return send(res,200,{ok:true});
      }
      if(req.method==='DELETE'&&/^\/api\/mail\/forwarders\/\d+$/.test(path)){
+      const fwd=store.db.prepare('SELECT f.source,d.domain AS domain,f.destination FROM mail_forwarders f JOIN mail_domains d ON d.id=f.domain_id WHERE f.id=?').get(mailId);
+      if(fwd)await workload.call('mail',{action:'alias.remove',address:fwd.source+'@'+fwd.domain}).catch(()=>{});
       store.run('DELETE FROM mail_forwarders WHERE id=?',mailId);
       return send(res,200,{ok:true});
      }
