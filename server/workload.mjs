@@ -9,7 +9,7 @@ import {isDirectExecution} from './entrypoint.mjs';
 import {detectFromDirectory,planRecipe} from './recipes.mjs';
 
 export function signature(key,method,path,timestamp,nonce){return createHmac('sha256',key).update([method,path,timestamp,nonce].join('\n')).digest('hex');}
-const MAX_LOG=10*1024*1024,BUILD_TIMEOUT=15*60_000,HEALTH_TIMEOUT=180_000;
+const MAX_LOG=10*1024*1024,BUILD_TIMEOUT=15*60_000,DEFAULT_HEALTH_TIMEOUT=180_000;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const PORT_RANGE=[8100,8189];
 function systemctl(...args){const result=spawnSync('systemctl',args,{encoding:'utf8',timeout:30_000});if(result.status!==0)throw new Error('systemctl '+args.join(' ')+' failed: '+(result.stderr||result.stdout||'exit '+result.status).slice(0,300));return result.stdout;}
@@ -118,7 +118,7 @@ function syncNginx(values){
  if(test.status!==0)throw new Error('nginx configuration test failed: '+(test.stderr||'').slice(0,300));
  systemctl('reload','nginx');
 }
-function healthCheck(port,path){
+function healthCheck(port,path,timeout=DEFAULT_HEALTH_TIMEOUT){
  const started=Date.now();
  return new Promise(resolve=>{
   const attempt=()=>{
@@ -130,7 +130,7 @@ function healthCheck(port,path){
    request.on('timeout',()=>{request.destroy();retry();});
    request.on('error',retry);
   };
-  const retry=()=>{if(Date.now()-started>HEALTH_TIMEOUT)resolve({healthy:false,status:0});else setTimeout(attempt,1500);};
+  const retry=()=>{if(Date.now()-started>timeout)resolve({healthy:false,status:0});else setTimeout(attempt,1500);};
   attempt();
  });
 }
@@ -261,7 +261,7 @@ const operations={
    try{writeFileSync(logPath,log);}catch{}
    let probe={healthy:false,status:0};
    if(plan.kind==='static'){probe={healthy:true,status:200};}
-   else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/');}
+   else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
    if(!probe.healthy){
     if(plan.kind!=='static'){try{ctl('stop','vps-app-'+values.slug);}catch{}}
     return {ok:false,error:'The application did not pass its health check.',logPath};
@@ -280,7 +280,7 @@ const operations={
    if(!result.ok)return {ok:false,error:result.error};
    let probe={healthy:false,status:0};
    if(values.recipe==='static'){probe={healthy:true,status:200};}
-   else{launch(values.slug,{cwd:result.release,port:values.port,execStart:values.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/');}
+   else{launch(values.slug,{cwd:result.release,port:values.port,execStart:values.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
    if(!probe.healthy){
     if(values.recipe!=='static'){try{ctl('stop','vps-app-'+values.slug);}catch{}}
     return {ok:false,error:'The application did not pass its health check.',logPath:result.logPath,health:probe};

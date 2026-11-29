@@ -46,7 +46,7 @@ function clientFor(control){
 /** A real in-process workload agent for tests: real builds, real servers, real health checks, no systemd/nginx. */
 async function testWorkload(workRoot){
  const nginxCalls=[],stopped=new Map(),started=[];
- const agent=createWorkload('workload-test-key-0123456789abcdef',{
+ const agent=createWorkload('workload-test-key-0123456789abcdef',{healthTimeout:45_000,
   workRoot,
   users:()=>process.getuid().toString(),
   unitWriter:()=>{},
