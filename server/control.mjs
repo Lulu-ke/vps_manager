@@ -54,7 +54,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
    else store.run('UPDATE jobs SET running=0 WHERE id=?',job.id);
   }
  }
- let schedulerTimer=null,backupTimer=null;
+ let schedulerTimer=null,backupTimer=null,vacationTimer=null;
  const jobTimers=[];
  function tickScheduler(){
   try{
@@ -191,6 +191,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   return result;
  }
  if(config.jobsScheduler!==false)schedulerTimer=setInterval(tickScheduler,20_000);if(config.jobsScheduler!==false)schedulerTimer.unref?.();
+ if(config.jobsScheduler!==false){vacationTimer=setInterval(()=>{workload.call('mail',{action:'vacation.sweep'}).catch(()=>{});},60_000);vacationTimer.unref?.();}
  if(config.backupScheduler!==false)backupTimer=setInterval(tickBackupSchedule,10*60_000);if(config.backupScheduler!==false)backupTimer.unref?.();
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',csp);res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
@@ -1045,6 +1046,6 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
- return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);if(backupTimer)clearInterval(backupTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
+ return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);if(backupTimer)clearInterval(backupTimer);if(vacationTimer)clearInterval(vacationTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
 }
 if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

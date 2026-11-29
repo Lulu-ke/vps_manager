@@ -277,17 +277,50 @@ dovecot   unix  -       n       n       -       -       pipe
 MCF
  touch /etc/vps-manager/mail-domains /etc/vps-manager/mail-maps
  postmap /etc/vps-manager/mail-maps 2>/dev/null || true
- cat > /etc/dovecot/conf.d/99-vps-manager.conf <<DOVECONF
-passdb { driver = passwd-file args = scheme=SHA512-CRYPT username_format=%u /etc/dovecot/vmail.passwd }
-userdb { driver = static args = uid=vmail gid=vmail home=/var/vmail/%d/%n }
+ cat > /tmp/99-vm-24.conf <<DOVECONF
+dovecot_config_version = 2.4.0
+passdb passwd-file {
+  driver = passwd-file
+  default_password_scheme = SHA512-CRYPT
+  passwd_file_path = /etc/dovecot/vmail.passwd
+}
+userdb passwd-file {
+  driver = passwd-file
+  passwd_file_path = /etc/dovecot/vmail.passwd
+  fields {
+    uid:default = vmail
+    gid:default = vmail
+    home:default = /var/vmail/%{domain}/%{user}
+  }
+}
+mail_driver = maildir
+mail_path = /var/vmail/%{domain}/%{user}
+first_valid_uid = 5000
+last_valid_uid = 5000
+protocol lda {
+  mail_plugins = sieve
+}
+protocol lmtp {
+  mail_plugins = sieve
+}
+DOVECONF
+ cat > /tmp/99-vm-23.conf <<DOVECONF
+passdb {
+  driver = passwd-file
+  args = scheme=SHA512-CRYPT username_format=%u /etc/dovecot/vmail.passwd
+}
+userdb {
+  driver = static
+  args = uid=vmail gid=vmail home=/var/vmail/%d/%n
+}
 mail_location = maildir:/var/vmail/%d/%n
 first_valid_uid = 5000
 last_valid_uid = 5000
-protocol lda { mail_plugins = sieve }
-protocol lmtp { mail_plugins = sieve }
-plugin { sieve = file:/var/vmail/%d/%n/sieve;active=/var/vmail/%d/%n/.dovecot.sieve }
 DOVECONF
+ if doveconf -c /tmp/99-vm-24.conf -n >/dev/null 2>&1; then install -m 0644 /tmp/99-vm-24.conf /etc/dovecot/conf.d/99-vps-manager.conf; else install -m 0644 /tmp/99-vm-23.conf /etc/dovecot/conf.d/99-vps-manager.conf; fi
+ rm -f /tmp/99-vm-24.conf /tmp/99-vm-23.conf
  touch /etc/dovecot/vmail.passwd
+ chmod 0644 /etc/dovecot/conf.d/99-vps-manager.conf
  chmod 0600 /etc/dovecot/vmail.passwd
  chown vmail:vmail /etc/dovecot/vmail.passwd
  systemctl enable --now dovecot.service >/dev/null 2>&1 || true

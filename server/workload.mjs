@@ -140,8 +140,8 @@ function healthCheck(port,path){
  * application processes run as dedicated non-root system users.
  */
 function sieveMessage(text){
- const m=text.match(/vacation[^;]*:subject\s+"[^"]*"\s+"((?:[^"\\]|\\.)*)"/);
- return m?m[1].replace(/\\"/g,'"').replace(/\\\\/g,'\\'):'';
+ try{const state=JSON.parse(text);return state.body||'';}catch{}
+ return '';
 }
 export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
@@ -656,6 +656,51 @@ const operations={
    return {ok:status==='ok',status,exitCode:result.status,stdout:(result.stdout||'').slice(0,10_000),stderr:(result.stderr||result.error?.message||'').slice(0,4000)};
   },
   async 'mail'(values){
+   if(values.action==='vacation.sweep'){
+    const vroot=resolve(host?.vmailRoot||'/var/vmail');
+    if(!existsSync(vroot))return {ok:true,swept:0};
+    let swept=0;
+    const scan=(dir,depth)=>{
+     if(depth>3)return;
+     let entries=[];
+     try{entries=readdirSync(dir,{withFileTypes:true});}catch{return;}
+     for(const entry of entries){
+      const full=join(dir,entry.name);
+      if(entry.isDirectory()&&!['Maildir','sieve','cur','new','tmp'].includes(entry.name)){scan(full,depth+1);continue;}
+      if(entry.name!=='.autorespond.json'||depth===0)continue;
+      let state;
+      try{state=JSON.parse(readFileSync(full,'utf8'));}catch{continue;}
+      if(!state||state.enabled!==true)continue;
+      const boxDir=dirname(full),newDir=join(boxDir,'Maildir','new');
+      let pending=[];
+      try{pending=readdirSync(newDir).filter(name=>name.endsWith(':2,')||!name.includes(':2,')).map(name=>join(newDir,name));}catch{continue;}
+      const domain=basename(dirname(boxDir)),local=basename(boxDir);
+      const now=Date.now();
+      for(const file of pending){
+       if(now-(statSync(file).mtimeMs)<90*1000)continue;
+       let sender='';
+       try{
+        const text=readFileSync(file,'utf8');
+        sender=(text.match(/^From:\s*([^\r\n]+)$/mi)||[])[1]||'';
+        if(!sender||sender.includes('mailer-daemon')||sender.includes('postmaster'))continue;
+       }catch{continue;}
+       const key=sender.toLowerCase();
+       if(state.replied&&state.replied[key]&&now-state.replied[key]<24*3600*1000)continue;
+       const reply=['From: '+local+'@'+domain,'To: '+sender,'Subject: '+(state.subject||'Out of office'),'Content-Type: text/plain; charset=utf-8','',state.body||''].join('\n');
+       const sent=spawnSync('/usr/sbin/sendmail',['-f',local+'@'+domain,'--',sender],{input:reply,timeout:20_000});
+       if(sent.status!==0)continue;
+       state.replied=state.replied||{};
+       state.replied[key]=now;
+       swept++;
+       const curName=file.replace('/'+newDir.split('/').pop()+'/','/cur/')+':2,S';
+       try{renameSync(file,curName);}catch{}
+      }
+      try{writeFileSync(full,JSON.stringify(state)+'\n',{mode:0o600});}catch{}
+     }
+    };
+    scan(vroot,1);
+    return {ok:true,swept};
+   }
    if(values.action==='autorespond.read'||values.action==='autorespond'){
     const vroot=resolve(host?.vmailRoot||'/var/vmail');
     const domain=String(values.domain||'').toLowerCase().replace(/[^a-z0-9.-]/g,'');
@@ -669,13 +714,11 @@ const operations={
      return {ok:true,enabled,message};
     }
     if(values.enable===false){try{unlinkSync(target);}catch{}return {ok:true,enabled:false};}
-    const subject=String(values.subject||'Out of office').replace(/["\\\n\r]/g,' ').slice(0,120);
-    const body=String(values.message||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n]+/g,' ').slice(0,2000);
-    const script='require ["vacation"];\n# Managed by vps-manager\nvacation :days 1 :subject "'+subject+'" "'+body+'";\n';
+    const subject=String(values.subject||'Out of office').replace(/[\r\n]/g,' ').slice(0,120);
+    const body=String(values.message||'').slice(0,2000);
     mkdirSync(boxRoot,{recursive:true});
-    writeFileSync(target,script,{mode:0o600});
-    const check=spawnSync('sievec',[target],{timeout:15_000});
-    if(check.status!==0){try{unlinkSync(target);}catch{}throw new Error('The autoresponder script did not compile.');}
+    const state={subject,body,enabled:true,replied:{}};
+    writeFileSync(target,JSON.stringify(state)+'\n',{mode:0o600});
     spawnSync('chown',['-R','vmail:vmail',boxRoot],{timeout:10_000});
     return {ok:true,enabled:true,subject};
    }
