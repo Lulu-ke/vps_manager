@@ -112,7 +112,8 @@ function removeZoneFiles(zone,host={}){
  const blockMarker='// zone:'+zone;
  const cleaned=conf.replace(new RegExp(blockMarker.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[\\s\\S]*?};\\n?','g'),'');
  if(cleaned!==conf)writeFileSync(confPath,cleaned,{mode:0o644});
- execSync('rndc reconfig 2>/dev/null || systemctl reload bind9 2>/dev/null || true');
+ // reconfig alone does not unload zones that vanished from the conf; delzone does
+ execSync('rndc delzone '+zone+' 2>/dev/null; rndc reconfig 2>/dev/null; systemctl reload bind9 2>/dev/null; true');
  return {ok:true};
 }
 function syncNginx(values){
