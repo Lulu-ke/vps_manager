@@ -549,6 +549,18 @@ const operations={
    throw new Error('Unknown file operation.');
   },
   async 'storage'(values){
+   if(values.action==='write'){
+    const storeRoot=resolve(host?.storageRoot||'/srv/vps-manager-storage');
+    const target=resolve(storeRoot,String(values.path||''));
+    if(!target.startsWith(storeRoot+sep))throw new Error('Invalid storage path.');
+    mkdirSync(dirname(target),{recursive:true,mode:0o770});
+    writeFileSync(target,Buffer.from(String(values.content||''),'base64'),{mode:0o640});
+    spawnSync('chown',['vpsmanager:vpsmanager',target],{timeout:10_000});
+    spawnSync('chgrp',['vpsmanager',dirname(target)],{timeout:10_000});
+    return {ok:true,path:String(values.path),size:statSync(target).size};
+   }
+  },
+  async 'storage'(values){
    const storeRoot=host?.storageRoot||'/srv/vps-manager-storage';
    if(!existsSync(storeRoot))mkdirSync(storeRoot,{recursive:true,mode:0o750});
    const target=resolve(storeRoot,String(values.path||'.'));

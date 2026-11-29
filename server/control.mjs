@@ -217,10 +217,10 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      if(Number.isNaN(start)||Number.isNaN(end)||start>end||start>=stats.size){res.writeHead(416,{'Content-Range':'bytes */'+stats.size});return res.end();}
      end=Math.min(end,stats.size-1);
      res.writeHead(206,{...baseHeaders,'Content-Range':'bytes '+start+'-'+end+'/'+stats.size,'Content-Length':end-start+1});
-     return createReadStream(file,{start,end}).pipe(res);
+     const ranged=createReadStream(file,{start,end});ranged.on('error',()=>{if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return ranged.pipe(res);
     }
     res.writeHead(200,{...baseHeaders,'Content-Length':stats.size,'Content-Disposition':(req.query||'').includes('download')?'attachment; filename="'+row.name+'"':'inline'});
-    return createReadStream(file).pipe(res);
+    const stream=createReadStream(file);stream.on('error',()=>{if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return stream.pipe(res);
    }
    if(path.startsWith('/api/')){
     if(req.method==='POST'&&path.startsWith('/api/webhooks/github/')){
