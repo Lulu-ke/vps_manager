@@ -465,11 +465,15 @@ test('Run 4: dashboard domain activation — resolve check, issuance, failure pa
   assert.equal(dnsOps.length,1,'workload dashboard.domain issued once');
   const address=await browser.request('/api/settings/dashboard-address');
   assert.equal(address.data.verification,'active','activated address persists');
+  const domainView=await browser.request('/api/auth/session','GET',undefined,{host:'server.example-ke.co.ke'});
+  assert.equal(domainView.status,200,'requests on the activated hostname pass the host gate');
+  const domainPost=await browser.request('/api/settings/dashboard-address','GET',undefined,{host:'server.example-ke.co.ke'});
+  assert.equal(domainPost.status,200,'authenticated GETs work on the hostname');
   // certbot failure -> address recorded as failed, IP access preserved
   issueOk=false;
   await browser.request('/api/settings/dashboard-address','PUT',{mode:'domain',domain:'server.example-ke.co.ke'});
   const failed=await browser.request('/api/settings/dashboard-address/activate','POST',{});
-  assert.equal(failed.status,502,'certificate failure surfaces as 502');
+  assert.equal(failed.status,502,'certificate failure: '+JSON.stringify(failed.data));
   const afterFail=await browser.request('/api/settings/dashboard-address');
   assert.equal(afterFail.data.verification,'failed:certificate','failure recorded on the address');
   assert.match(afterFail.data.problem,/could not be issued/);

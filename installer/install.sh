@@ -188,7 +188,10 @@ systemctl reload nginx
 install -m 0600 /dev/null /etc/vps-manager/installed
 if [[ ! -x /opt/vps-manager/certbot/bin/certbot ]]; then
  python3 -m venv /opt/vps-manager/certbot
- /opt/vps-manager/certbot/bin/pip install --disable-pip-version-check 'certbot==5.4.0'
+ /opt/vps-manager/certbot/bin/pip install --disable-pip-version-check 'certbot==5.4.0' 'certbot-nginx==5.4.0'
+fi
+if ! /opt/vps-manager/certbot/bin/certbot plugins 2>/dev/null | grep -q '\* nginx'; then
+ /opt/vps-manager/certbot/bin/pip install --disable-pip-version-check 'certbot-nginx'
 fi
 /opt/vps-manager/certbot/bin/certbot certonly --non-interactive --agree-tos --register-unsafely-without-email --preferred-profile shortlived --webroot --webroot-path /var/lib/vps-manager-acme --ip-address "$server_ip" --cert-name vps-manager-ip --keep-until-expiring
 cat > /etc/nginx/sites-available/vps-manager.new <<NGINX

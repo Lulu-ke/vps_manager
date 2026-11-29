@@ -28,7 +28,10 @@ function ownerValues(body){const name=String(body.name||'').trim(),email=String(
 export function createControl(config,{store=openStore(config.dataDirectory),transportTLS=true,agent=()=>agentStatus(config.agentSocket,readFileSync(config.agentKey))}={}){
  if(!isIP(config.serverIP))throw new Error('A valid server IP is required.');
  const security=createSecurity(store);
- const origin=ipOrigin(config.serverIP),root=realpathSync(config.staticDirectory),index=readFileSync(resolve(root,'index.html'));
+ let origin=ipOrigin(config.serverIP); // the active origin: the IP until a custom domain is activated
+ const ipHost=new URL(origin).host;
+ function refreshOrigin(){const current=address();origin=current.mode==='domain'&&current.verification==='active'&&current.requestedDomain?'https://'+current.requestedDomain:ipOrigin(config.serverIP);}
+ const root=realpathSync(config.staticDirectory),index=readFileSync(resolve(root,'index.html'));
  const hashes=[...index.toString().matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/g)].filter(m=>!m[1].includes('src=')).map(m=>"'sha256-"+createHash('sha256').update(m[2]).digest('base64')+"'");
  const csp=`default-src 'self'; script-src 'self' ${hashes.join(' ')}; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'`;
  let hashing=false;const dummyPromise=hashPassword('unavailable-owner-account-password');
@@ -255,7 +258,9 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  const server=http.createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Content-Type-Options','nosniff');res.setHeader('X-Frame-Options','DENY');res.setHeader('Content-Security-Policy',csp);res.setHeader('Permissions-Policy','camera=(), microphone=(), geolocation=()');
   try{
-   const host=req.headers.host;if(host!==new URL(origin).host)throw fault(421,'invalid_host','This dashboard address is not active.');
+   refreshOrigin();
+   const host=String(req.headers.host||'').toLowerCase();
+   if(host!==ipHost&&host!==new URL(origin).host)throw fault(421,'invalid_host','This dashboard address is not active.');
    if(transportTLS&&req.headers['x-forwarded-proto']!=='https')throw fault(400,'https_required','Use HTTPS to open this server.');
    const url=new URL(req.url,origin),path=url.pathname;
    if(req.method==='GET'&&path.startsWith('/f/')){
@@ -310,7 +315,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      return send(res,202,{ok:true,queued:true,revision});
     }
     if(!['GET','POST','PUT','DELETE'].includes(req.method))throw fault(405,'method_not_allowed','Method not allowed.');
-    if(req.method!=='GET'&&req.headers.origin!==origin&&!(req.headers.authorization||'').startsWith('Bearer '))throw fault(403,'invalid_origin','This request must come from your dashboard.');
+    const requestOrigin=String(req.headers.origin||'');
+    if(req.method!=='GET'&&requestOrigin!==origin&&requestOrigin!==ipOrigin(config.serverIP)&&!(req.headers.authorization||'').startsWith('Bearer '))throw fault(403,'invalid_origin','This request must come from your dashboard.');
     if(req.method==='GET'&&path==='/api/setup/status'){const settings=store.one('SELECT ready FROM settings WHERE id=1'),claim=store.one('SELECT consumed_at FROM claims WHERE id=1');return send(res,200,{state:settings.ready?'ready':store.owner()?'owner_created':claim?.consumed_at?'claimed':'unclaimed',serverIP:config.serverIP,https:transportTLS?'valid':'pending',mfaRequired:false});}
     if(req.method==='GET'&&path==='/api/auth/session'){const current=store.session(rawCookie(req)),owner=current?.kind==='owner'?store.owner():null;return send(res,200,{authenticated:!!owner,setup:current?.kind==='setup',mfaPending:current?.kind==='preauth',recovery:security.recoveryState(rawCookie(req)),csrfToken:current?.csrfToken||null,owner:owner?{name:owner.name,email:owner.email}:null,ready:!!store.one('SELECT ready FROM settings WHERE id=1').ready,serverIP:config.serverIP,name:config.name||'Portside',address:owner?address():null});}
     if(req.method==='POST'&&path==='/api/setup/claim'){if(!store.throttle('claim:'+digest(req.headers['x-real-ip']||req.socket.remoteAddress||'local'),10))throw fault(429,'rate_limited','Wait a few minutes before trying another claim.');const values=await body(req);if(typeof values.token!=='string'||!/^[A-Za-z0-9_-]{43}$/.test(values.token))throw fault(400,'invalid_claim','This claim link is invalid.');const result=store.consume(values.token);values.token='';if(!result)throw fault(409,'claim_unavailable','This claim expired, was already used, or the server already has an owner.');setCookie(res,result);return send(res,200,{next:'owner',expiresAt:result.expiresAt,csrfToken:result.csrfToken});}
