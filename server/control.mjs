@@ -209,6 +209,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(!file.startsWith(storageRoot+sep)&&file!==storageRoot||!existsSync(file)||!statSync(file).isFile())throw fault(404,'gone','The linked object is gone.');
     store.run('UPDATE storage_tokens SET last_used=? WHERE id=?',Date.now(),row.tokenId);
     const stats=statSync(file);
+    console.error('[control] /f hit:',JSON.stringify({size:stats.size,contentType:row.contentType,name:row.name,uid:statSync(file).uid}));
     const range=req.headers.range;
     const baseHeaders={'Content-Type':row.contentType,'Accept-Ranges':'bytes','Cache-Control':'private, max-age=60','X-Content-Type-Options':'nosniff'};
     if(range){
