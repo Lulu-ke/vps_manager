@@ -20,7 +20,7 @@ const MANIFESTS=[
    {key:'N8N_USER_FOLDER',valueFrom:'userFolder'},
    {key:'GENERIC_TIMEZONE',value:'UTC'},
    {key:'N8N_RUNNERS_ENABLED',value:'false'},
-   {key:'NODE_OPTIONS',value:'--max-old-space-size=384'}
+   {key:'NODE_OPTIONS',value:'--max-old-space-size=512'}
   ],
   healthPath:'/',
   ramNote:'≈ 250–400 MB RAM'
