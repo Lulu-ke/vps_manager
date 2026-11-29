@@ -746,7 +746,7 @@ const operations={
     }
     const mapsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-maps');
     mkdirSync(dirname(mapsPath),{recursive:true});
-    const entry=local+'@'+domain+'  '+domain+'/'+local+'/\n';
+    const entry=local+'@'+domain+'  '+domain+'/'+local+'/Maildir/\n';
     const existing=existsSync(mapsPath)?readFileSync(mapsPath,'utf8').split('\n').filter(line=>line&&line.split(/\s+/)[0]!==local+'@'+domain):[];
     writeFileSync(mapsPath,existing.join('\n')+(existing.length?'\n':'')+entry,{mode:0o644});
     spawnSync('postmap',[mapsPath],{timeout:15_000});
