@@ -9,7 +9,7 @@ import {isDirectExecution} from './entrypoint.mjs';
 import {detectFromDirectory,planRecipe} from './recipes.mjs';
 
 export function signature(key,method,path,timestamp,nonce){return createHmac('sha256',key).update([method,path,timestamp,nonce].join('\n')).digest('hex');}
-const MAX_LOG=10*1024*1024,BUILD_TIMEOUT=15*60_000,DEFAULT_HEALTH_TIMEOUT=180_000;
+const MAX_LOG=10*1024*1024,BUILD_TIMEOUT=15*60_000,DEFAULT_HEALTH_TIMEOUT=300_000;
 const SLUG=/^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
 const PORT_RANGE=[8100,8189];
 function systemctl(...args){const result=spawnSync('systemctl',args,{encoding:'utf8',timeout:30_000});if(result.status!==0)throw new Error('systemctl '+args.join(' ')+' failed: '+(result.stderr||result.stdout||'exit '+result.status).slice(0,300));return result.stdout;}
