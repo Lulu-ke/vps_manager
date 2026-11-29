@@ -1018,6 +1018,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       for(const mailbox of store.db.prepare('SELECT * FROM mailboxes WHERE domain_id=?').all(domainRow.id)){
        await workload.call('mail',{action:'mailbox.delete',domain:domainRow.domain,local:mailbox.local}).catch(()=>{});
       }
+      await workload.call('mail',{action:'domain.remove',domain:domainRow.domain}).catch(()=>{});
       store.run('DELETE FROM mailboxes WHERE domain_id=?',domainRow.id);
       store.run('DELETE FROM mail_forwarders WHERE domain_id=?',domainRow.id);
       store.run('DELETE FROM mail_domains WHERE id=?',domainRow.id);

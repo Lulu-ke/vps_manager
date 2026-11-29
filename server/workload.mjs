@@ -862,7 +862,22 @@ const operations={
     writeFileSync(join(folderPath,'cur',name),content,{mode:0o600});
     return {ok:true,file:name};
    }
-   if(action==='dkim.generate'){
+   if(action==='domain.remove'){
+    const domainsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-domains');
+    if(existsSync(domainsPath)){
+     const mailDomain=String(values.domain||'').toLowerCase();
+     const kept=readFileSync(domainsPath,'utf8').split('\n').filter(Boolean).filter(line=>line!==mailDomain);
+     writeFileSync(domainsPath,kept.length?kept.join('\n')+'\n':'',{mode:0o644});
+     spawnSync('postfix',['reload'],{timeout:20_000});
+    }
+    return {ok:true};
+   }
+  if(action==='dkim.generate'){
+    const domainsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-domains');
+    mkdirSync(dirname(domainsPath),{recursive:true});
+    const mailDomain=String(values.domain||'').toLowerCase();
+    const known=existsSync(domainsPath)?readFileSync(domainsPath,'utf8').split('\n').filter(Boolean):[];
+    if(mailDomain&&!known.includes(mailDomain)){writeFileSync(domainsPath,known.concat(mailDomain).join('\n')+'\n',{mode:0o644});spawnSync('postfix',['reload'],{timeout:20_000});}
     const selector=safe(values.selector||'default');
     mkdirSync(dkimRoot,{recursive:true,mode:0o750});
     const keyPath=join(dkimRoot,selector+'.'+safe(values.domain)+'.key');
