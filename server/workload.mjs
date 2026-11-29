@@ -98,7 +98,8 @@ function writeZoneFiles(values,host={}){
  const block=blockMarker+'\nzone "'+zone+'" {\n type master;\n file "'+zoneFile+'";\n allow-query { any; };\n};\n';
  const cleaned=conf.replace(new RegExp(blockMarker.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[\\s\\S]*?};\\n?','g'),'');
  writeFileSync(confPath,cleaned+block,{mode:0o644});
- execSync('rndc reconfig 2>/dev/null || systemctl reload bind9 2>/dev/null || systemctl reload named 2>/dev/null || true');
+ // reconfig picks up newly added zones; reload applies content changes to existing ones
+ execSync('rndc reconfig 2>/dev/null; rndc reload '+zone+' 2>/dev/null; systemctl reload bind9 2>/dev/null; true');
  return {ok:true,zoneFile,records:records.length};
 }
 function removeZoneFiles(zone,host={}){
