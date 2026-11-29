@@ -15,6 +15,7 @@ import {createHash,createHmac,randomBytes} from 'node:crypto';
 import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.mjs';
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
+import {aiState,aiSaveProviders,aiTest,aiComplete} from './ai.mjs';
 import {createSecurity} from './security.mjs';
 import {createRegistry,revisionId} from './registry.mjs';
 import {inspectSources,planRecipe} from './recipes.mjs';
@@ -25,7 +26,7 @@ export const ipOrigin=ip=>`https://${isIP(ip)===6?'['+ip+']':ip}`;
 export function dashboardAddress(input,ip){if(!input||!['ip','domain'].includes(input.mode))throw new Error('Choose the server IP or a custom domain.');let domain=null;if(input.mode==='domain'){domain=domainToASCII(String(input.domain||'').trim().toLowerCase());if(domain.length>253||isIP(domain)||!domain.includes('.')||!/^[a-z0-9](?:[a-z0-9.-]*[a-z0-9])$/.test(domain)||domain.split('.').some(label=>!label||label.length>63||label.startsWith('-')||label.endsWith('-')))throw new Error('Enter a hostname such as panel.example.com.');}return {mode:input.mode,serverIP:ip,activeURL:ipOrigin(ip),requestedDomain:domain,verification:domain?'pending_dns':'not_configured',problem:domain?'DNS and HTTPS must be verified before this address can be activated. IP access remains available.':null};}
 function fault(status,code,message){return Object.assign(new Error(message),{status,code});}
 function ownerValues(body){const name=String(body.name||'').trim(),email=String(body.email||'').trim().toLowerCase(),password=body.password;if(name.length<1||name.length>60||/[\x00-\x1f]/.test(name))throw fault(400,'invalid_owner','Enter your name.');if(email.length>254||!/^\S+@[^@\s]+\.[^@\s]+$/.test(email))throw fault(400,'invalid_owner','Enter a valid email address.');if(typeof password!=='string'||password.length<12||password.length>128||/[\x00-\x1f]/.test(password))throw fault(400,'invalid_password','Use a password between 12 and 128 characters without control characters.');return {name,email,password};}
-export function createControl(config,{store=openStore(config.dataDirectory),transportTLS=true,agent=()=>agentStatus(config.agentSocket,readFileSync(config.agentKey))}={}){
+export function createControl(config,{store=openStore(config.dataDirectory),transportTLS=true,agent=()=>agentStatus(config.agentSocket,readFileSync(config.agentKey)),aiFetch=globalThis.fetch}={}){
  if(!isIP(config.serverIP))throw new Error('A valid server IP is required.');
  const security=createSecurity(store);
  let origin=ipOrigin(config.serverIP); // the active origin: the IP until a custom domain is activated
@@ -379,7 +380,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       store.run('INSERT INTO builds(app_id,revision_id,job_id,state,created_at) VALUES(?,?,?,?,?)',app.id,rev.lastInsertRowid,'b'+revision,'queued',Date.now());
       return rev;
      });
-     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',framework:entry.framework,port:app.port,healthPath:entry.healthPath,repo:entry.repo,branch:entry.branch,token:'',url:githubBase+'/'+entry.repo+'/tar.gz/refs/heads/'+entry.branch,startCmd:entry.startCmd||undefined,buildCmd:entry.buildCmd||undefined,env:registry.getEnv(slug)}});
+     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',framework:entry.framework,port:app.port,healthPath:entry.healthPath,memoryMax:entry.memoryMax||'512M',repo:entry.repo,branch:entry.branch,token:'',url:githubBase+'/'+entry.repo+'/tar.gz/refs/heads/'+entry.branch,startCmd:entry.startCmd||undefined,buildCmd:entry.buildCmd||undefined,env:registry.getEnv(slug)}});
      store.audit('catalog.deploy');
      return send(res,201,{ok:true,slug,revision,port:app.port,database:databaseInfo?{id:databaseInfo.id,engine:databaseInfo.engine,name:databaseInfo.name,user:databaseInfo.user,password:databaseInfo.password}:null,webhookPath:'/api/webhooks/github/'+slug,note:entry.name+' is deploying; watch it on the application page.'});
     }
@@ -387,9 +388,14 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(req.method==='GET'&&path==='/api/settings/platform-name'){requireSession(req);return send(res,200,{name:config.name||'Portside'});}
     if(req.method==='GET'&&path==='/api/settings/notifications'){requireSession(req);return send(res,200,notifications());}
     if(req.method==='POST'&&path==='/api/settings/notifications'){requireSession(req,'owner',true);const values=await body(req);const email=String(values.email||'').trim();if(values.enabled&&email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))throw fault(400,'invalid_email','Enter a valid notification email address.');const next={enabled:values.enabled===true&&!!email,email};
+
  try{store.run('UPDATE settings SET notifications=? WHERE id=1',JSON.stringify(next));}
  catch(problem){try{store.db.exec("ALTER TABLE settings ADD COLUMN notifications TEXT NOT NULL DEFAULT '{}'");store.run('UPDATE settings SET notifications=? WHERE id=1',JSON.stringify(next));}catch{throw fault(500,'storage_failed','The settings storage needs a restart.');}}
  store.audit('notifications.updated');return send(res,200,next);}
+    if(req.method==='GET'&&path==='/api/settings/ai'){requireSession(req);return send(res,200,aiState(store));}
+    if(req.method==='POST'&&path==='/api/settings/ai'){requireSession(req,'owner',true);const values=await body(req);const result=aiSaveProviders(store,values);store.audit('ai.providers.updated');return send(res,200,result);}
+    if(req.method==='POST'&&path==='/api/settings/ai/test'){requireSession(req,'owner',true);const values=await body(req);const result=await aiTest(store,String(values.provider||''),aiFetch);return send(res,200,result);}
+    if(req.method==='POST'&&path==='/api/ai/chat'){requireSession(req);const values=await body(req,256*1024);const messages=(Array.isArray(values.messages)?values.messages:[]).slice(-16).map(item=>({role:item.role==='assistant'?'assistant':'user',content:String(item.content||'').slice(0,8000)})).filter(item=>item.content);if(!messages.length)throw fault(400,'no_messages','Ask a question first.');const result=await aiComplete(store,{messages,maxTokens:600},aiFetch).catch(error=>{throw fault(400,'ai_unavailable',error.message);});return send(res,200,result);}
     if(req.method==='POST'&&path==='/api/setup/finish'){requireSession(req,'owner',true);store.run('UPDATE settings SET ready=1 WHERE id=1');store.audit('setup.completed');return send(res,200,{state:'ready',next:'/overview'});}
     if(req.method==='GET'&&path==='/api/settings/security'){requireSession(req);return send(res,200,security.status());}
     if(req.method==='POST'&&path==='/api/auth/mfa'){const current=requireSession(req,'preauth',true);if(!store.throttle('mfa:'+digest(current.raw),5)||!store.throttle('mfa-owner',20))throw fault(429,'rate_limited','Wait before trying another code.');const values=await body(req),result=security.finishLogin(current.raw,values.code);if(!result)throw fault(400,'invalid_code','Use a fresh authenticator code or an unused recovery code.');setCookie(res,result);return send(res,200,{csrfToken:result.csrfToken,next:store.one('SELECT ready FROM settings WHERE id=1').ready?'overview':'address'});}

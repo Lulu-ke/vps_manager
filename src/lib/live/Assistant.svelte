@@ -10,6 +10,7 @@
  let messages=$state<Message[]>([]);
  let input=$state(''),busy=$state(false);
  let status=$state<Status|null>(null),alerts=$state<Alert[]>([]),apps=$state<App[]>([]);
+ let aiReady=$state(false),aiModel=$state('');
  const transcript=$state<HTMLElement|null>(null);
 
  const statusLine=$derived.by(()=>{
@@ -23,6 +24,11 @@
   try{status=await api<Status>('/api/server/status');}catch{}
   try{const value=await api<{alerts:Alert[]}>('/api/server/alerts');alerts=value.alerts||[];}catch{}
   try{const value=await api<{applications:App[]}>('/api/applications');apps=value.applications||[];}catch{}
+ try{
+  const ai=await api<{providers:Record<string,{enabled:boolean;hasKey:boolean;model:string}>,active:string|null}>('/api/settings/ai');
+  aiReady=!!ai.active&&Object.entries(ai.providers).some(([id,value])=>id===ai.active&&value.enabled&&value.hasKey);
+  if(aiReady)aiModel=ai.providers[ai.active!]?.model||'';
+ }catch{aiReady=false;}
  }
 
  function fmt(bytes?:number){if(!bytes&&bytes!==0)return 'unknown';const units=['B','KiB','MiB','GiB','TiB'];let value=bytes,index=0;while(value>=1024&&index<units.length-1){value/=1024;index++;}return value.toFixed(1)+' '+units[index];}
@@ -64,8 +70,16 @@
   if(!question||busy)return;
   busy=true;input='';
   messages=[...messages,{role:'user',text:question}];
+  if(aiReady){
+   try{
+    const history=messages.slice(-8).map(item=>({role:item.role,content:item.text}));
+    const result=await api<{text:string;model:string;provider:string}>('/api/ai/chat','POST',{messages:history});
+    messages=[...messages,{role:'assistant',text:result.text+`\n\n(${result.provider} · ${result.model})`}];
+    busy=false;return;
+   }catch{/* fall through to the local engine */}
+  }
   await new Promise(resolve=>setTimeout(resolve,250));
-  messages=[...messages,{role:'assistant',text:answer(question)}];
+  messages=[...messages,{role:'assistant',text:answer(question)+(aiReady?'\n\n(The configured model did not answer — local mode.)':'')}];
   busy=false;
  }
 
@@ -76,7 +90,7 @@
  });
 </script>
 
-<div class="page-header"><div><h1>Assistant</h1><p>Grounded in live server data — no cloud calls, no keys.</p></div></div>
+<div class="page-header"><div><h1>Assistant</h1><p>{aiReady?'Powered by your configured model ('+aiModel+') with live server data.':'Grounded in live server data — no cloud calls, no keys.'}</p></div></div>
 <section class="panel" id="live-assistant" aria-label="Server assistant">
  <div class="review-box" role="log" aria-live="polite">
   {#each messages as message}

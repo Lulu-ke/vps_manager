@@ -20,10 +20,11 @@ const MANIFESTS=[
    {key:'N8N_USER_FOLDER',valueFrom:'userFolder'},
    {key:'GENERIC_TIMEZONE',value:'UTC'},
    {key:'N8N_RUNNERS_ENABLED',value:'false'},
-   {key:'NODE_OPTIONS',value:'--max-old-space-size=512'}
+   {key:'NODE_OPTIONS',value:'--max-old-space-size=1024'}
   ],
   healthPath:'/',
-  ramNote:'≈ 250–400 MB RAM'
+  memoryMax:'1G',
+  ramNote:'≈ 600–900 MB RAM'
  },
  {
   id:'umami',
@@ -82,5 +83,5 @@ const MANIFESTS=[
 
 const catalogIndex=new Map(MANIFESTS.map(entry=>[entry.id,entry]));
 
-export function catalogList(){return MANIFESTS.map(({id,name,description,framework,database,healthPath,ramNote})=>({id,name,description,framework,database,healthPath,ramNote}));}
+export function catalogList(){return MANIFESTS.map(({id,name,description,framework,database,healthPath,ramNote,memoryMax})=>({id,name,description,framework,database,healthPath,ramNote,memoryMax}));}
 export function catalogEntry(id){return catalogIndex.get(String(id||'').toLowerCase())||null;}

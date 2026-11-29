@@ -28,6 +28,7 @@
   {label:'Cron jobs — schedules and runs',target:'#/cron',kind:'page'},
   {label:'Access — SSH keys and API tokens',target:'#/access',kind:'page'},
   {label:'Settings — server, security, backups',target:'#/settings/server',kind:'page'},
+  {label:'AI models — DeepSeek, Gemini, ChatGPT keys',target:'#/settings/ai',kind:'page'},
   {label:'Security — MFA, sessions, recovery',target:'#/settings/security',kind:'page'},
   {label:'Backups — schedules, off-host, restore',target:'#/settings/backups',kind:'page'},
   {label:'Assistant — ask about your server',target:'#/assistant',kind:'page'},

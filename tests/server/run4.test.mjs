@@ -552,3 +552,70 @@ test('Run 4: webmail listing and message read use the dovecot Maildir layout',as
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+test('Run 4: AI provider hub — masked keys, merge/clear, test connection, assistant chat',async()=>{
+ const directory=mkdtempSync(join(work,'r4ai-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const seen=[];
+ const aiFetch=async(url,options)=>{
+  seen.push({url:String(url),auth:options?.headers?.authorization||options?.headers?.['x-api-key']||''});
+  return new Response(JSON.stringify({choices:[{message:{content:'OK'}}]}),{status:200,headers:{'content-type':'application/json'}});
+ };
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:async()=>({ok:true})}},{store,agent:async()=>({services:[]}),aiFetch});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'AI owner',email:'ai-owner@example.org',password:'AI-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const empty=await browser.request('/api/settings/ai');
+  assert.equal(empty.status,200);
+  assert.ok(empty.data.catalog.some(entry=>entry.id==='deepseek'),'catalog lists DeepSeek');
+  assert.equal(empty.data.active,null,'no provider active initially');
+  const chatWithout=await browser.request('/api/ai/chat','POST',{messages:[{role:'user',content:'hi'}]});
+  assert.equal(chatWithout.status,400,'chat without a provider is refused');
+  const saved=await browser.request('/api/settings/ai','POST',{providers:{deepseek:{enabled:true,model:'deepseek-chat',apiKey:'sk-test-deepseek-1234567890'}},active:'deepseek'});
+  assert.equal(saved.status,200);
+  assert.equal(saved.data.active,'deepseek','active provider set');
+  assert.equal(saved.data.providers.deepseek.hasKey,true,'key stored');
+  assert.equal(saved.data.providers.deepseek.keyHint,'7890','key hint is the last four');
+  assert.equal(JSON.stringify(saved.data).includes('sk-test-deepseek'),false,'raw key never returned');
+  const chat=await browser.request('/api/ai/chat','POST',{messages:[{role:'user',content:'How is the server?'}]});
+  assert.equal(chat.status,200,'chat failed: '+JSON.stringify(chat.data).slice(0,150));
+  assert.equal(chat.data.text,'OK','chat goes through the active provider');
+  assert.ok(seen[0].url.includes('api.deepseek.com')&&seen[0].url.includes('/v1/chat/completions'),'DeepSeek endpoint used');
+  assert.equal(seen[0].auth,'Bearer sk-test-deepseek-1234567890','bearer auth sent');
+  const savedAgain=await browser.request('/api/settings/ai','POST',{providers:{deepseek:{enabled:true,model:'deepseek-reasoner'}}});
+  const state=JSON.parse(store.getSecret('ai.providers'));
+  assert.equal(state.providers.deepseek.key,'sk-test-deepseek-1234567890','omitted key keeps the stored one');
+  assert.equal(state.providers.deepseek.model,'deepseek-reasoner','model updated');
+  const cleared=await browser.request('/api/settings/ai','POST',{providers:{deepseek:{enabled:true,apiKey:'__clear__'}}});
+  assert.equal(cleared.data.providers.deepseek.hasKey,false,'explicit clear removes the key');
+  assert.equal(cleared.data.active,null,'active cleared with the key');
+  await browser.request('/api/settings/ai','POST',{providers:{deepseek:{enabled:true,apiKey:'sk-test-deepseek-1234567890'}}});
+  const tested=await browser.request('/api/settings/ai/test','POST',{provider:'deepseek'});
+  assert.equal(tested.status,200);
+  assert.equal(tested.data.ok,true,'test failed: '+JSON.stringify(tested.data).slice(0,150));
+  assert.ok(tested.data.latencyMs>=0,'latency reported');
+  const store2=openStore(join(directory,'data2'));
+  const failing=createControl({serverIP:'95.211.164.33',dataDirectory:join(directory,'data2'),staticDirectory:join(directory,'build'),workload:{call:async()=>({ok:true})}},{store:store2,agent:async()=>({services:[]}),aiFetch:async()=>new Response(JSON.stringify({error:{message:'bad key'}}),{status:401})});
+  await new Promise(r=>failing.server.listen(0,'127.0.0.1',r));
+  try{
+   const browser2=clientFor(failing);
+   await browser2.request('/api/setup/claim','POST',{token:store2.issueClaim()});
+   await browser2.request('/api/setup/owner','POST',{name:'AI owner 2',email:'ai-owner2@example.org',password:'AI-owner-secret-2!'});
+   await browser2.request('/api/setup/finish','POST',{});
+   await browser2.request('/api/settings/ai','POST',{providers:{openai:{enabled:true,model:'gpt-4o-mini',apiKey:'sk-openai-bad'}}});
+   const failedTest=await browser2.request('/api/settings/ai/test','POST',{provider:'openai'});
+   assert.equal(failedTest.data.ok,false,'a rejected key reports failure');
+   assert.match(failedTest.data.error,/bad key/,'provider error surfaces');
+  }finally{
+   failing.server.closeAllConnections();await failing.close();
+  }
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
