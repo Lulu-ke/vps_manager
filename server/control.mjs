@@ -276,11 +276,19 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       const name='c_'+slug.replace(/-/g,'_');
       const user='u'+name.slice(0,57)+'_'+randomBytes(2).toString('hex');
       const password=randomBytes(18).toString('base64url');
-      const result=await workload.call('databases',{engine,name,user,password,action:'create'}).catch(error=>{throw fault(400,'database_failed',error.message);});
-      const info=store.run('INSERT INTO databases(engine,name,user,created_at) VALUES(?,?,?,?)',engine,name,user,Date.now());
-      store.setSecret('database.'+info.lastInsertRowid,password);
-      store.audit('database.create');
-      databaseInfo={id:info.lastInsertRowid,engine,name,user,password};
+      const existingDb=store.db.prepare('SELECT id,user FROM databases WHERE name=? AND engine=?').get(name,engine);
+      if(existingDb){
+       await workload.call('databases',{engine,name,user:existingDb.user,password,action:'password'}).catch(()=>{});
+       store.setSecret('database.'+existingDb.id,password);
+       store.audit('database.password_rotated');
+       databaseInfo={id:existingDb.id,engine,name,user:existingDb.user,password};
+      }else{
+       const result=await workload.call('databases',{engine,name,user,password,action:'create'}).catch(error=>{throw fault(400,'database_failed',error.message);});
+       const info=store.run('INSERT INTO databases(engine,name,user,created_at) VALUES(?,?,?,?)',engine,name,user,Date.now());
+       store.setSecret('database.'+info.lastInsertRowid,password);
+       store.audit('database.create');
+       databaseInfo={id:info.lastInsertRowid,engine,name,user,password};
+      }
       if(entry.envFromDatabase==='DATABASE_URL'){
        const url=engine==='postgresql'?'postgres://'+encodeURIComponent(user)+':'+encodeURIComponent(password)+'@127.0.0.1:5432/'+name:'mysql://'+encodeURIComponent(user)+':'+encodeURIComponent(password)+'@127.0.0.1:3306/'+name;
        envItems.push({key:'DATABASE_URL',value:url});
