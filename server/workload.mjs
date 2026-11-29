@@ -70,51 +70,39 @@ WantedBy=multi-user.target
 `,{mode:0o644});
  systemctl('daemon-reload');
 }
-function writeZoneFiles(values,host={}){
+function syncDnsZones(values,host={}){
  const zoneDir=host?.dnsZoneDir||'/etc/bind/zones';
- const confPath=host?.dnsConfPath||'/etc/bind/named.conf.local';
+ const includePath=host?.dnsConfPath||'/etc/bind/named.conf.portside';
+ const mainConf=host?.dnsMainConf||'/etc/bind/named.conf.local';
  const execSync=host?.dnsExec||((command)=>spawnSync('/bin/sh',['-lc',command],{timeout:30_000}));
+ const zones=Array.isArray(values.zones)?values.zones:[];
  mkdirSync(zoneDir,{recursive:true});
- const zone=values.zone;
- const records=values.records||[];
  const serial=Math.floor(Date.now()/1000);
- const origin=zone+'.';
- const lines=['$ORIGIN '+origin,'$TTL 3600','@ IN SOA ns1.'+origin+' hostmaster.'+origin+' ('+serial+' 7200 3600 1209600 3600)'];
- lines.push('@ IN NS ns1.'+origin);
- lines.push('@ IN NS ns2.'+origin);
- lines.push('ns1 IN A '+(values.serverIP||values.apexA||''));
- lines.push('ns2 IN A '+(values.serverIP||values.apexA||''));
- for(const record of records){
-  if(['NS','A'].includes(record.type)&&record.name===''&&['ns1','ns2'].includes(record.value.replace(/\.$/,'')))continue; // emitted above
-  const owner=record.name===''?'@':record.name;
-  const value=record.type==='MX'||record.type==='SRV'?String(record.priority??10)+' '+record.value:record.value;
-  lines.push(owner+' '+record.ttl+' IN '+record.type+' '+value);
+ let conf='';
+ for(const item of zones){
+  if(!/^([a-z0-9-]{1,63}\.)+[a-z]{2,63}$/.test(item.zone||''))throw new Error('Invalid DNS zone.');
+  if(!Array.isArray(item.records))throw new Error('Invalid DNS records.');
+  const origin=item.zone+'.';
+  const lines=['$ORIGIN '+origin,'$TTL 3600','@ IN SOA ns1.'+origin+' hostmaster.'+origin+' ('+serial+' 7200 3600 1209600 3600)','@ IN NS ns1.'+origin,'@ IN NS ns2.'+origin,'ns1 IN A '+(values.serverIP||''),'ns2 IN A '+(values.serverIP||'')];
+  for(const record of item.records){
+   if(record.type==='NS'&&record.name===''&&['ns1','ns2'].includes(String(record.value).replace(/\.$/,'')))continue;
+   if(record.type==='A'&&['ns1','ns2'].includes(record.name))continue;
+   const owner=record.name===''?'@':record.name;
+   const value=record.type==='MX'||record.type==='SRV'?String(record.priority??10)+' '+record.value:record.value;
+   lines.push(owner+' '+record.ttl+' IN '+record.type+' '+value);
+  }
+  writeFileSync(join(zoneDir,item.zone+'.db'),lines.join('\n')+'\n',{mode:0o640});
+  conf+='zone "'+item.zone+'" {\n type master;\n file "'+join(zoneDir,item.zone+'.db')+'";\n allow-query { any; };\n};\n';
  }
- const zoneFile=join(zoneDir,zone+'.db');
- writeFileSync(zoneFile,lines.join('\n')+'\n',{mode:0o640});
- let conf='';
- try{conf=readFileSync(confPath,'utf8');}catch{conf='';}
- const blockMarker='// zone:'+zone;
- const block=blockMarker+'\nzone "'+zone+'" {\n type master;\n file "'+zoneFile+'";\n allow-query { any; };\n};\n';
- const cleaned=conf.replace(new RegExp(blockMarker.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[\\s\\S]*?};\\n?','g'),'');
- writeFileSync(confPath,cleaned+block,{mode:0o644});
- // reconfig picks up newly added zones; reload applies content changes to existing ones
- execSync('rndc reconfig 2>/dev/null; rndc reload '+zone+' 2>/dev/null; systemctl reload bind9 2>/dev/null; true');
- return {ok:true,zoneFile,records:records.length};
-}
-function removeZoneFiles(zone,host={}){
- const zoneDir=host?.dnsZoneDir||'/etc/bind/zones';
- const confPath=host?.dnsConfPath||'/etc/bind/named.conf.local';
- const execSync=host?.dnsExec||((command)=>spawnSync('/bin/sh',['-lc',command],{timeout:30_000}));
- try{rmSync(join(zoneDir,zone+'.db'),{force:true});}catch{}
- let conf='';
- try{conf=readFileSync(confPath,'utf8');}catch{}
- const blockMarker='// zone:'+zone;
- const cleaned=conf.replace(new RegExp(blockMarker.replace(/[.*+?^${}()|[\]\\]/g,'\\$&')+'[\\s\\S]*?};\\n?','g'),'');
- if(cleaned!==conf)writeFileSync(confPath,cleaned,{mode:0o644});
- // reconfig alone does not unload zones that vanished from the conf; delzone does
- execSync('rndc delzone '+zone+' 2>/dev/null; rndc reconfig 2>/dev/null; systemctl reload bind9 2>/dev/null; true');
- return {ok:true};
+ writeFileSync(includePath,'# Managed by the server console — regenerated on every DNS change.\n'+conf,{mode:0o644});
+ let main='';try{main=readFileSync(mainConf,'utf8');}catch{main='';}
+ const includeLine='include "'+includePath+'";';
+ if(!main.includes(includePath))writeFileSync(mainConf,(main.endsWith('\n')||main===''?main:main+'\n')+includeLine+'\n',{mode:0o644});
+ // remove stale zone files the console no longer manages
+ try{for(const file of readdirSync(zoneDir))if(file.endsWith('.db')&&!zones.some(item=>item.zone+'.db'===file))rmSync(join(zoneDir,file),{force:true});}catch{}
+ execSync('rndc reconfig 2>/dev/null; true');
+ for(const item of zones)execSync('rndc reload '+item.zone+' 2>/dev/null; true');
+ return {ok:true,zones:zones.length};
 }
 function syncNginx(values){
  let config='';
@@ -190,7 +178,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>writeZoneFiles(values,host),zoneRemove=(zone)=>removeZoneFiles(zone,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
@@ -344,14 +332,9 @@ const operations={
    return {ok:true};
   },
   async 'dns.sync'(values){
-   if(!/^([a-z0-9-]{1,63}\.)+[a-z]{2,63}$/.test(values.zone||''))throw new Error('Invalid DNS zone.');
    if(!/^\d{1,3}(\.\d{1,3}){3}$/.test(values.serverIP||''))throw new Error('Invalid server IP for DNS glue records.');
-   if(!Array.isArray(values.records))throw new Error('Invalid DNS records.');
-   return zoneSync(values);
-  },
-  async 'dns.zone.remove'(values){
-   if(!/^([a-z0-9-]{1,63}\.)+[a-z]{2,63}$/.test(values.zone||''))throw new Error('Invalid DNS zone.');
-   return zoneRemove(values.zone);
+   if(!Array.isArray(values.zones))throw new Error('Invalid DNS zone list.');
+   return zoneSync(values,host);
   },
   async 'nginx.sync'(values){
    if(!Array.isArray(values.servers))throw new Error('Invalid nginx sync request.');

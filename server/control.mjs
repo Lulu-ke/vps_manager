@@ -88,9 +88,9 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }finally{draining=false;}
  }
  const workRoot=resolve(config.workDirectory||'/var/lib/vps-manager-work');
- async function syncDnsZone(zoneId){
-  const zone=registry.dnsZone(zoneId);
-  await workload.call('dns.sync',{zone:zone.zone,serverIP:config.serverIP,records:zone.records}).catch(error=>{throw fault(502,'dns_sync_failed',error.message);});
+ async function syncDnsAll(){
+  const zones=registry.dnsZones().map(entry=>{const full=registry.dnsZone(entry.id);return {zone:full.zone,records:full.records};});
+  await workload.call('dns.sync',{serverIP:config.serverIP,zones}).catch(error=>{throw fault(502,'dns_sync_failed',error.message);});
  }
  async function syncApplicationNginx(){
   const servers=registry.listApplications().map(app=>({slug:app.slug,port:app.port,serverIP:config.serverIP,kind:app.kind,root:join(workRoot,app.slug,'current')}));
@@ -615,14 +615,14 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      let zone;
      try{zone=registry.dnsZoneCreate(values.zone,config.serverIP);}
      catch(error){const message=error.message||'Invalid zone.';throw fault(String(message).includes('already managed')?409:400,'dns_zone_invalid',message);}
-     await syncDnsZone(zone.id);
+     await syncDnsAll();
      return send(res,201,{ok:true,zone:registry.dnsZone(zone.id)});
     }
     if(path.match(/^\/api\/dns\/zones\/\d+$/)&&req.method==='DELETE'){
      requireSession(req,'owner',true);
      const zoneId=Number(path.split('/')[4]);
-     const removed=registry.dnsZoneDelete(zoneId);
-     await workload.call('dns.zone.remove',{zone:removed.zone}).catch(()=>{});
+     registry.dnsZoneDelete(zoneId);
+     await syncDnsAll();
      return send(res,200,{ok:true});
     }
     if(path.match(/^\/api\/dns\/zones\/\d+\/records$/)&&req.method==='POST'){
@@ -631,14 +631,14 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const values=await body(req);
      try{registry.dnsRecordCreate(zoneId,values);}
      catch(error){throw fault(400,'dns_record_invalid',error.message||'Invalid record.');}
-     await syncDnsZone(zoneId);
+     await syncDnsAll();
      return send(res,201,{ok:true,zone:registry.dnsZone(zoneId)});
     }
     if(path.match(/^\/api\/dns\/records\/\d+$/)&&req.method==='DELETE'){
      requireSession(req,'owner',true);
      const recordId=Number(path.split('/')[4]);
      const removed=registry.dnsRecordDelete(recordId);
-     await syncDnsZone(removed.zone_id).catch(()=>{});
+     await syncDnsAll();
      return send(res,200,{ok:true});
     }
 

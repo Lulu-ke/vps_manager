@@ -338,10 +338,9 @@ test('Run 4: managed DNS — zone create with glue, record CRUD, sync + removal'
  const directory=mkdtempSync(join(work,'r4dns-')),dataDir=join(directory,'data');
  mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
  const store=openStore(join(dataDir));
- const syncs=[],removals=[];
+ const syncs=[];
  const workload={call:async(operation,payload)=>{
   if(operation==='dns.sync'){syncs.push(payload);return {ok:true};}
-  if(operation==='dns.zone.remove'){removals.push(payload.zone);return {ok:true};}
   return {ok:true};
  }};
  const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:1,memoryUsagePercent:2,diskTotal:100,diskAvailable:50,load:[0,0,0],services:[]})});
@@ -357,8 +356,9 @@ test('Run 4: managed DNS — zone create with glue, record CRUD, sync + removal'
   assert.equal(created.status,201,'zone created: '+JSON.stringify(created.data));
   assert.equal(created.data.zone.records.length,4,'NS x2 + glue x2 seeded');
   assert.equal(syncs.length,1,'zone synced to the nameserver');
-  assert.deepEqual(syncs[0].records.map(r=>r.type),['NS','NS','A','A'],'glue + delegation records');
+  assert.deepEqual(syncs[0].zones[0].records.map(r=>r.type),['NS','NS','A','A'],'glue + delegation records');
   assert.equal(syncs[0].serverIP,'95.211.164.33');
+  assert.equal(syncs[0].zones.length,1,'one managed zone in the full-state sync');
   const dup=await browser.request('/api/dns/zones','POST',{zone:'example-ltd.net'});
   assert.equal(dup.status,409,'duplicate zone refused');
   const bad=await browser.request(`/api/dns/zones/${created.data.zone.id}/records`,'POST',{type:'BOGUS',value:'x'});
@@ -371,7 +371,8 @@ test('Run 4: managed DNS — zone create with glue, record CRUD, sync + removal'
   assert.equal(del.status,200,'record removed');
   const removed=await browser.request(`/api/dns/zones/${created.data.zone.id}`,'DELETE');
   assert.equal(removed.status,200,'zone removed');
-  assert.deepEqual(removals,['example-ltd.net'],'nameserver zone file removed');
+  const finalSync=syncs[syncs.length-1];
+  assert.equal(finalSync.zones.length,0,'zone list empty after removal — the nameserver conf is rewritten without it');
  }finally{
   control.server.closeAllConnections();
   await control.close();
