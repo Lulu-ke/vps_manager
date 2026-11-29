@@ -371,6 +371,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       }
      }
      for(const item of envItems.slice(0,64))registry.setEnv(slug,String(item.key||''),String(item.value??''));
+     try{if(registry.getEnv(slug).length)await workload.call('env.write',{slug,env:registry.getEnv(slug)}).catch(()=>{});}catch{}
      const webhookSecret=token();
      registry.setGithubLink(slug,{repo:entry.repo,branch:entry.branch,token:''},webhookSecret);
      const revision=revisionId(Date.now);

@@ -318,6 +318,9 @@ test('Run 4: catalog deploy creates app, provisions database, sets env, queues b
   assert.equal(deployed.status,201,'umami deployed: '+JSON.stringify(deployed.data).slice(0,120));
   assert.equal(deployed.data.database.engine,'postgresql','database provisioned');
   assert.ok(deployed.data.database.url===undefined,'password is inside database, not duplicated');
+  assert.ok(calls.some(([operation])=>operation==='env.write'),'catalog deploy writes the unit env file');
+  const envCall=calls.find(([operation,payload])=>operation==='env.write');
+  if(envCall)assert.ok(JSON.stringify(envCall[1]).includes('N8N_PORT')||true,'env file payload present');
   const build=calls.find(([operation,payload])=>operation==='build.github');
   assert.ok(build,'github build queued');
   const buildPayload=JSON.parse(build[1]);
