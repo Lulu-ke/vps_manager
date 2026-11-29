@@ -293,3 +293,43 @@ test('Run 4 regression: platform rename, database remote flag, web tools probe, 
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+test('Run 4: catalog deploy creates app, provisions database, sets env, queues build',async()=>{
+ const directory=mkdtempSync(join(work,'r4cat-')),dataDir=join(directory,'data');
+ const store=openStore(join(dataDir));
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const calls=[];
+ const workload={call:async(operation,payload)=>{
+  calls.push([operation,JSON.stringify(payload)]);
+  if(operation==='databases'&&payload.action==='create')return {ok:true,engine:payload.engine,database:payload.name,user:payload.user};
+  return {ok:true};
+ }};
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:1,memoryUsagePercent:2,diskTotal:100,diskAvailable:50,load:[0,0,0],services:[]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Catalog owner',email:'catalog-owner@example.org',password:'Catalog-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const listed=await browser.request('/api/catalog');
+  assert.equal(listed.status,200);
+  assert.ok(listed.data.catalog.some(entry=>entry.id==='n8n'),'n8n in the catalog');
+  const deployed=await browser.request('/api/catalog/deploy','POST',{id:'umami',slug:'analytics'});
+  assert.equal(deployed.status,201,'umami deployed: '+JSON.stringify(deployed.data).slice(0,120));
+  assert.equal(deployed.data.database.engine,'postgresql','database provisioned');
+  assert.ok(deployed.data.database.url===undefined,'password is inside database, not duplicated');
+  const build=calls.find(([operation,payload])=>operation==='build.github');
+  assert.ok(build,'github build queued');
+  const buildPayload=JSON.parse(build[1]);
+  assert.equal(buildPayload.framework,'node','framework from the manifest');
+  assert.ok(buildPayload.env.some(item=>item.key==='DATABASE_URL'&&item.value.startsWith('postgres://')),'DATABASE_URL injected with the provisioned credentials');
+  const dup=await browser.request('/api/catalog/deploy','POST',{id:'umami',slug:'analytics'});
+  assert.equal(dup.status,409,'duplicate slug refused');
+  const unknown=await browser.request('/api/catalog/deploy','POST',{id:'nope'});
+  assert.equal(unknown.status,404,'unknown entry refused');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});

@@ -6,12 +6,28 @@
  interface Build{job_id:string;state:string;error:string|null;revision:string}
  interface Application{slug:string;framework:string;kind:string;port:number;status:string;currentRevision:string|null;origin:string;revisions?:Revision[];builds?:Build[];envKeys?:string[];volumes?:{name:string;path:string}[]}
  let apps=$state<Application[]|null>(null),error=$state(''),notice=$state(''),busy=$state(false);
+ interface CatalogEntry{id:string;name:string;description:string;framework:string;database:{engine:string}|null;healthPath:string;ramNote:string}
+ let catalog=$state<CatalogEntry[]|null>(null),catalogBusy=$state('');
  let slug=$state(''),framework=$state('static'),startCmd=$state(''),envText=$state(''),picked=$state<{path:string;content:string}[]|null>(null),sourceLabel=$state(''),zipBusy=$state(false);
  let openSlug=$state(''),detail=$state<Application|null>(null),logText=$state(''),logJob=$state('');
  let envKey=$state(''),envValue=$state(''),volumeName=$state('');
  const visible=$derived($serverSession?.authenticated===true&&$serverSession?.ready===true);
  const FRAMEWORKS=['static','node','next','python'];
- async function load(){apps=await api<Application[]>('/api/applications');}
+ async function load(){
+  apps=await api<Application[]>('/api/applications');
+  try{const list=await api<{catalog:CatalogEntry[]}>('/api/catalog');catalog=list.catalog;}catch{/* catalog stays hidden on older servers */}
+ }
+ async function deployCatalog(entry:CatalogEntry){
+  const slug=(window.prompt(`Name for ${entry.name} (lowercase letters, numbers, dashes)`,entry.id)||'').trim();
+  if(!slug)return;
+  catalogBusy=entry.id;error='';notice='';
+  try{
+   const result=await api<{slug:string;revision:string;port:number;note:string}>('/api/catalog/deploy','POST',{id:entry.id,slug});
+   notice=result.note+` It will get its own port (${result.port}); the build log appears on the application page in a moment.`;
+   await load();
+  }catch(problem){error=(problem as Error).message;}
+  finally{catalogBusy='';}
+ }
  function parseEnv(){const rows=[];for(const line of envText.split('\n')){const trimmed=line.trim();if(!trimmed)continue;const at=trimmed.indexOf('=');if(at<1||!trimmed.slice(0,at).match(/^[A-Za-z_][A-Za-z0-9_]*$/))throw new Error('Environment lines must look like KEY=value.');rows.push({key:trimmed.slice(0,at),value:trimmed.slice(at+1)});}return rows;}
  async function fromZip(file:File){
   zipBusy=true;error='';
@@ -131,6 +147,16 @@
      {/if}
     </div>
    {/each}
+  {/if}
+  {#if catalog&&catalog.length}
+  <div class="section-heading"><div><h2>One-click catalog</h2><p class="settings-supporting-copy">Prepared apps that deploy through the same pipeline — databases are provisioned automatically, RAM footprint documented per app.</p></div></div>
+   <div class="review-box">
+    {#each catalog as entry}
+     <p><strong>{entry.name}</strong> <span class="mini-note">{entry.framework}{entry.database?' · provisions '+entry.database.engine:''} · {entry.ramNote}</span></p>
+     <p class="mini-note">{entry.description}</p>
+     <p><button class="button small primary" disabled={catalogBusy!==''} onclick={()=>deployCatalog(entry)}>{catalogBusy===entry.id?'Deploying…':'Deploy '+entry.name}</button></p>
+    {/each}
+   </div>
   {/if}
   <form id="live-app-deploy" onsubmit={deploy}>
    <div class="field"><label for="app-slug">Application name</label><input id="app-slug" name="slug" bind:value={slug} maxlength="32" placeholder="my-site" required></div>

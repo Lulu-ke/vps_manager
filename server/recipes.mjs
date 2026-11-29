@@ -76,7 +76,11 @@ export function planRecipe({framework,layout,packageJson,startCmd,buildCmd,healt
   if(typeof startCmd==='string'&&startCmd.length>0&&startCmd.length<500)execStart='/bin/sh -lc '+JSON.stringify(startCmd);
   else execStart='.venv/bin/python main.py';
  }
- else if(chosen==='php'){kind='static';throw new Error('PHP hosting needs php-fpm on the host; it becomes available after the platform installer adds it.');}
+ else if(chosen==='php'){
+  kind='process';
+  if(typeof startCmd==='string'&&startCmd.length>0&&startCmd.length<500)execStart='/bin/sh -lc '+JSON.stringify(startCmd);
+  else execStart='/bin/sh -lc '+JSON.stringify('/usr/bin/php -S 127.0.0.1:$PORT -t .');
+ }
  else if(chosen==='docker'){kind='process';throw new Error('Docker deployments need the Docker engine on the host; install it and re-run the platform installer to enable this recipe.');}
  return {framework:chosen,kind,steps,execStart,healthPath:health};
 }

@@ -1,5 +1,6 @@
 import http from 'node:http';
 import {spawn} from 'node:child_process';
+import {catalogList,catalogEntry} from './catalog.mjs';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream,readdirSync,mkdirSync} from 'node:fs';
 import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
@@ -15,7 +16,7 @@ import {openStore,hashPassword,verifyPassword,equal,digest,token} from './store.
 import {agentStatus} from './agent.mjs';
 import {installBundle,listBundles} from './apps.mjs';
 import {createSecurity} from './security.mjs';
-import {createRegistry} from './registry.mjs';
+import {createRegistry,revisionId} from './registry.mjs';
 import {inspectSources,planRecipe} from './recipes.mjs';
 import {workloadCall} from './workload.mjs';
 const cookieName='__Host-vps_session';
@@ -258,6 +259,51 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(req.method==='POST'&&path==='/api/auth/logout'){const current=requireSession(req,'owner',true);store.run('DELETE FROM sessions WHERE digest=?',digest(current.raw));store.audit('session.revoked');res.setHeader('Set-Cookie',`${cookieName}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);return send(res,200,{ok:true});}
     if((req.method==='POST'&&path==='/api/setup/address')||(req.method==='PUT'&&path==='/api/settings/dashboard-address')){requireSession(req,'owner',true);const values=await body(req);let requested;try{requested=dashboardAddress(values,config.serverIP);}catch(error){throw fault(400,'invalid_address',error.message);}store.run('UPDATE settings SET address=? WHERE id=1',JSON.stringify(requested));store.audit('dashboard.address_requested');return send(res,200,requested);}
     if(req.method==='GET'&&path==='/api/settings/dashboard-address'){requireSession(req);return send(res,200,address());}
+    if(req.method==='GET'&&path==='/api/catalog'){requireSession(req);return send(res,200,{catalog:catalogList()});}
+    if(req.method==='POST'&&path==='/api/catalog/deploy'){
+     requireSession(req,'owner',true);
+     const values=await body(req);
+     const entry=catalogEntry(values.id);
+     if(!entry)throw fault(404,'unknown_catalog_entry','That catalog entry does not exist.');
+     const slug=String(values.slug||entry.id).toLowerCase();
+     if(store.db.prepare('SELECT id FROM applications WHERE slug=?').get(slug))throw fault(409,'slug_taken','An application with that name already exists.');
+     const app=registry.createApplication({slug,framework:entry.framework});
+     const port=app.port;
+     const envItems=entry.env.map(item=>({key:item.key,value:item.valueFrom==='port'?String(port):item.value}));
+     let databaseInfo=null;
+     if(entry.database){
+      const engine=entry.database.engine;
+      const name='c_'+slug.replace(/-/g,'_');
+      const user='u'+name.slice(0,57)+'_'+randomBytes(2).toString('hex');
+      const password=randomBytes(18).toString('base64url');
+      const result=await workload.call('databases',{engine,name,user,password,action:'create'}).catch(error=>{throw fault(400,'database_failed',error.message);});
+      const info=store.run('INSERT INTO databases(engine,name,user,created_at) VALUES(?,?,?,?)',engine,name,user,Date.now());
+      store.setSecret('database.'+info.lastInsertRowid,password);
+      store.audit('database.create');
+      databaseInfo={id:info.lastInsertRowid,engine,name,user,password};
+      if(entry.envFromDatabase==='DATABASE_URL'){
+       const url=engine==='postgresql'?'postgres://'+encodeURIComponent(user)+':'+encodeURIComponent(password)+'@127.0.0.1:5432/'+name:'mysql://'+encodeURIComponent(user)+':'+encodeURIComponent(password)+'@127.0.0.1:3306/'+name;
+       envItems.push({key:'DATABASE_URL',value:url});
+      }else if(entry.envFromDatabase==='wordpress'){
+       envItems.push({key:'WORDPRESS_DB_NAME',value:name});
+       envItems.push({key:'WORDPRESS_DB_USER',value:user});
+       envItems.push({key:'WORDPRESS_DB_PASSWORD',value:password});
+      }
+     }
+     for(const item of envItems.slice(0,64))registry.setEnv(slug,String(item.key||''),String(item.value??''));
+     const webhookSecret=token();
+     registry.setGithubLink(slug,{repo:entry.repo,branch:entry.branch,token:''},webhookSecret);
+     const revision=revisionId(Date.now);
+     const githubBase=String(config.githubFetchBase||'https://codeload.github.com');
+     store.transaction(()=>{
+      const rev=store.run('INSERT INTO revisions(app_id,revision,source,status,created_at) VALUES(?,?,?,?,?)',app.id,revision,'catalog','building',Date.now());
+      store.run('INSERT INTO builds(app_id,revision_id,job_id,state,created_at) VALUES(?,?,?,?,?)',app.id,rev.lastInsertRowid,'b'+revision,'queued',Date.now());
+      return rev;
+     });
+     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',framework:entry.framework,port:app.port,healthPath:entry.healthPath,repo:entry.repo,branch:entry.branch,token:'',url:githubBase+'/'+entry.repo+'/tar.gz/refs/heads/'+entry.branch,startCmd:entry.startCmd||undefined,buildCmd:entry.buildCmd||undefined,env:registry.getEnv(slug)}});
+     store.audit('catalog.deploy');
+     return send(res,201,{ok:true,slug,revision,port:app.port,database:databaseInfo?{id:databaseInfo.id,engine:databaseInfo.engine,name:databaseInfo.name,user:databaseInfo.user,password:databaseInfo.password}:null,webhookPath:'/api/webhooks/github/'+slug,note:entry.name+' is deploying; watch it on the application page.'});
+    }
     if(req.method==='POST'&&path==='/api/settings/platform-name'){requireSession(req,'owner',true);const values=await body(req);const name=String(values.name||'').trim();if(!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name))throw fault(400,'invalid_name','Platform names use 2 to 40 letters, digits, spaces, dots, dashes or underscores.');await workload.call('config.name',{name}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});config.name=name;store.audit('platform.renamed');return send(res,200,{ok:true,name});}
     if(req.method==='GET'&&path==='/api/settings/platform-name'){requireSession(req);return send(res,200,{name:config.name||'Portside'});}
     if(req.method==='GET'&&path==='/api/settings/notifications'){requireSession(req);return send(res,200,notifications());}
