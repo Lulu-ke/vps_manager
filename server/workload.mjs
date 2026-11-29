@@ -70,6 +70,19 @@ WantedBy=multi-user.target
 `,{mode:0o644});
  systemctl('daemon-reload');
 }
+function writeAppDomain(hostname,config){
+ const safe=hostname.replace(/[^a-z0-9.-]/g,'_');
+ const sitePath=host?.appDomainSitePath||'/etc/nginx/sites-available/vps-manager-domain-'+safe;
+ const enabledPath='/etc/nginx/sites-enabled/vps-manager-domain-'+safe;
+ if(config===null){
+  try{rmSync(sitePath,{force:true});}catch{}
+  try{rmSync(enabledPath,{force:true});}catch{}
+  return {ok:true};
+ }
+ writeFileSync(sitePath,String(config)+'\n',{mode:0o644});
+ try{if(!existsSync(enabledPath))symlinkSync(sitePath,enabledPath);}catch{}
+ return {ok:true,sitePath};
+}
 function writeDashboardDomain(values,host={}){
  const sitePath=host?.dashboardSitePath||'/etc/nginx/sites-available/vps-manager-domain';
  const enabledPath='/etc/nginx/sites-enabled/vps-manager-domain';
@@ -243,7 +256,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
