@@ -70,7 +70,8 @@ WantedBy=multi-user.target
 `,{mode:0o644});
  systemctl('daemon-reload');
 }
-function writeAppDomain(hostname,config){
+function writeAppDomain(hostname,config,host={}){
+ if(!hostname)return {ok:true};
  const safe=hostname.replace(/[^a-z0-9.-]/g,'_');
  const sitePath=host?.appDomainSitePath||'/etc/nginx/sites-available/vps-manager-domain-'+safe;
  const enabledPath='/etc/nginx/sites-enabled/vps-manager-domain-'+safe;
@@ -256,7 +257,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
@@ -556,7 +557,7 @@ const operations={
      '}',
      '',
     ].join('\n');
-    await host.domainWriter(hostname,config);
+    await domainWriter(hostname,config);
     const testResult=await host.ctl('nginx-test',[]);
     if(!testResult.ok)throw new Error('The new domain configuration failed the server test: '+(testResult.error||'nginx -t'));
     await host.ctl('nginx-reload',[]);
@@ -569,7 +570,7 @@ const operations={
     return {ok:true,hostname,certificate};
    }
    if(action==='disable'){
-    await host.domainWriter(hostname,null);
+    await domainWriter(hostname,null);
     const testResult=await host.ctl('nginx-test',[]);
     if(!testResult.ok)throw new Error('The configuration after removal failed the server test.');
     await host.ctl('nginx-reload',[]);
