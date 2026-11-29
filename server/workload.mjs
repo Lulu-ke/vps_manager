@@ -84,6 +84,13 @@ function writeAppDomain(hostname,config,host={}){
  try{if(!existsSync(enabledPath))symlinkSync(sitePath,enabledPath);}catch{}
  return {ok:true,sitePath};
 }
+async function defaultCtl(operation,args=[]){
+ if(operation==='nginx-test'){const r=spawnSync('nginx',['-t'],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr};}
+ if(operation==='nginx-reload'){const r=spawnSync('systemctl',['reload','nginx'],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr};}
+ if(operation==='certbot'){const r=spawnSync('/opt/vps-manager/certbot/bin/certbot',args,{encoding:'utf8',timeout:180_000});return {ok:r.status===0,stdout:r.stdout,error:r.stderr};}
+ if(['daemon-reload','reload','restart','stop'].includes(operation)){const r=spawnSync('systemctl',[operation,...args],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr,stdout:r.stdout};}
+ return {ok:false,error:'unknown operation '+operation};
+}
 function writeDashboardDomain(values,host={}){
  const sitePath=host?.dashboardSitePath||'/etc/nginx/sites-available/vps-manager-domain';
  const enabledPath='/etc/nginx/sites-enabled/vps-manager-domain';
@@ -257,7 +264,7 @@ function sieveMessage(text){
  try{const state=JSON.parse(text);return state.body||'';}catch{}
  return '';
 }
-export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c,host),health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
+export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c,host),health=healthCheck,users=ensureUser,ctl=(operation,args)=>defaultCtl(operation,args),workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
  const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('restart','vps-app-'+slug);};
@@ -558,22 +565,22 @@ const operations={
      '',
     ].join('\n');
     await domainWriter(hostname,config);
-    const testResult=await host.ctl('nginx-test',[]);
+    const testResult=await ctl('nginx-test',[]);
     if(!testResult.ok)throw new Error('The new domain configuration failed the server test: '+(testResult.error||'nginx -t'));
-    await host.ctl('nginx-reload',[]);
+    await ctl('nginx-reload',[]);
     let certificate='none';
     if(values.https){
      const staging=values.staging?'--staging':'';
-     const certResult=await host.ctl('certbot',['--nginx','-d',hostname,'--non-interactive','--agree-tos','-m',values.email||'admin@'+hostname,staging].filter(Boolean));
+     const certResult=await ctl('certbot',['--nginx','-d',hostname,'--non-interactive','--agree-tos','-m',values.email||'admin@'+hostname,staging].filter(Boolean));
      certificate=certResult.ok?(values.staging?'staging':'issued'):certResult.error||'failed';
     }
     return {ok:true,hostname,certificate};
    }
    if(action==='disable'){
     await domainWriter(hostname,null);
-    const testResult=await host.ctl('nginx-test',[]);
+    const testResult=await ctl('nginx-test',[]);
     if(!testResult.ok)throw new Error('The configuration after removal failed the server test.');
-    await host.ctl('nginx-reload',[]);
+    await ctl('nginx-reload',[]);
     return {ok:true};
    }
    if(action==='resolve'){
