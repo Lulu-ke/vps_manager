@@ -700,6 +700,12 @@ const operations={
       mkdirSync(join(maildir,'.'+folder,'tmp'),{recursive:true,mode:0o700});
      }
     }
+    const mapsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-maps');
+    mkdirSync(dirname(mapsPath),{recursive:true});
+    const entry=local+'@'+domain+'  '+domain+'/'+local+'/\n';
+    const existing=existsSync(mapsPath)?readFileSync(mapsPath,'utf8').split('\n').filter(line=>line&&line.split(/\s+/)[0]!==local+'@'+domain):[];
+    writeFileSync(mapsPath,existing.join('\n')+(existing.length?'\n':'')+entry,{mode:0o644});
+    spawnSync('postmap',[mapsPath],{timeout:15_000});
     return {ok:true,maildir};
    }
    if(action==='mailbox.delete'){
@@ -707,6 +713,12 @@ const operations={
     const maildir=join(mailRoot,domain,local);
     if(maildir===mailRoot||!maildir.startsWith(mailRoot+sep))throw new Error('Invalid mailbox path.');
     rmSync(maildir,{recursive:true,force:true});
+    const mapsPath=join(host?.mailConfigRoot||'/etc/vps-manager','mail-maps');
+    if(existsSync(mapsPath)){
+     const kept=readFileSync(mapsPath,'utf8').split('\n').filter(line=>line&&line.split(/\s+/)[0]!==local+'@'+domain);
+     writeFileSync(mapsPath,kept.join('\n')+(kept.length?'\n':''),{mode:0o644});
+     spawnSync('postmap',[mapsPath],{timeout:15_000});
+    }
     return {ok:true};
    }
    if(action==='password'){
@@ -760,8 +772,10 @@ const operations={
     const line=readFileSync(passwdPath,'utf8').split('\n').find(entry=>entry.startsWith(local+'@'+domain+':'));
     if(!line)return {ok:false};
     const hash=line.split(':')[1]||'';
-    const check=spawnSync('python3',['-c','import sys,crypt; sys.exit(0 if crypt.crypt(sys.argv[1],sys.argv[2])==sys.argv[2] else 1)',password,hash],{timeout:15_000});
-    return {ok:check.status===0};
+    const salt=hash.split('$')[2]||'';
+    if(!salt)return {ok:false};
+    const check=spawnSync('openssl',['passwd','-6','-salt',salt,'-stdin'],{input:password,encoding:'utf8',timeout:15_000});
+    return {ok:check.status===0&&check.stdout.trim()===hash};
    }
    if(action==='restore'){
     // Restore a mailbox Maildir from a tar.gz; entries are validated like file extraction.
