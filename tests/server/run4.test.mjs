@@ -7,7 +7,7 @@ import http from 'node:http';
 import net from 'node:net';
 import {randomBytes} from 'node:crypto';
 import {createControl} from '../../server/control.mjs';
-import {createWorkload,signature} from '../../server/workload.mjs';
+import {createWorkload,workloadCall,signature} from '../../server/workload.mjs';
 import {openStore} from '../../server/store.mjs';
 import {createBackup,verifyBackup,restoreBackup,pruneBackups} from '../../server/backup.mjs';
 import {fairOrder} from '../../server/fairness.mjs';
@@ -519,6 +519,36 @@ test('Run 4: app delete disables connected domains and cleans rows',async()=>{
  }finally{
   control.server.closeAllConnections();
   await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('Run 4: webmail listing and message read use the dovecot Maildir layout',async()=>{
+ const directory=mkdtempSync(join(work,'r4maildir-'));
+ const vmail=join(directory,'vmail');
+ const box=join(vmail,'audit-mail.test','probes');
+ mkdirSync(join(box,'Maildir','new'),{recursive:true});
+ mkdirSync(join(box,'Maildir','cur'),{recursive:true});
+ writeFileSync(join(box,'Maildir','new','1700000000.M1S1host'),['From: away@audit-mail.test','To: probes@audit-mail.test','Subject: Away from the audit desk','','reply body'].join('\n'));
+ mkdirSync(join(box,'Maildir','.Sent','cur'),{recursive:true});
+ writeFileSync(join(box,'Maildir','.Sent','cur','1700000001.M1S1host'),['From: probes@audit-mail.test','Subject: Sent probe','','sent body'].join('\n'));
+ const key=randomBytes(32);
+ const server=createWorkload(key,{vmailRoot:vmail});
+ const socketPath=join(directory,'wl.sock');
+ await new Promise(r=>server.listen(socketPath,r));
+ try{
+  const listed=await workloadCall(socketPath,key,'mail',{action:'messages',domain:'audit-mail.test',local:'probes',folder:'INBOX',query:''});
+  assert.equal(listed.messages.length,1,'the Maildir/new message is listed');
+  assert.match(listed.messages[0].subject,/Away from the audit desk/);
+  assert.equal(listed.messages[0].seen,false,'new mail is unread');
+  const opened=await workloadCall(socketPath,key,'mail',{action:'message',domain:'audit-mail.test',local:'probes',folder:'INBOX',file:listed.messages[0].file});
+  assert.match(String(opened.raw),/reply body/,'the message body is readable');
+  const sent=await workloadCall(socketPath,key,'mail',{action:'messages',domain:'audit-mail.test',local:'probes',folder:'Sent',query:''});
+  assert.equal(sent.messages.length,1,'the Sent folder uses the Maildir layout too');
+  const folders=await workloadCall(socketPath,key,'mail',{action:'folders',domain:'audit-mail.test',local:'probes'});
+  assert.ok(folders.folders.some(f=>f.name==='INBOX'),'INBOX resolved to the Maildir');
+ }finally{
+  await new Promise(r=>server.close(r));
   rmSync(directory,{recursive:true,force:true});
  }
 });

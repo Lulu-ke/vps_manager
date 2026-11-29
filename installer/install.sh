@@ -116,6 +116,10 @@ fi
 getent group vpsmanager >/dev/null || groupadd --system vpsmanager
 id vpsmanager >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /var/lib/vps-manager --shell /usr/sbin/nologin vpsmanager
 id vpsagent >/dev/null 2>&1 || useradd --system --gid vpsmanager --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin vpsagent
+# The workload service reads and repairs maildirs (vacation sweeps, webmail
+# listings); give the service account membership in the vmail group when the
+# mail bundle is installed.
+if getent group vmail >/dev/null; then usermod -aG vmail vpsmanager 2>/dev/null || true; fi
 install -d -m 0700 -o vpsmanager -g vpsmanager /var/lib/vps-manager
 install -d -m 2750 -o vpsmanager -g www-data /var/lib/vps-manager-apps
 if [[ ! -f /etc/vps-manager/agent.key ]]; then /opt/vps-manager/node/bin/node -e "require('node:fs').writeFileSync('/etc/vps-manager/agent.key',require('node:crypto').randomBytes(32),{flag:'wx',mode:0o640})"; fi
@@ -292,6 +296,9 @@ if [[ "${MAIL_BUNDLE:-0}" == "1" ]]; then
  export DEBIAN_FRONTEND=noninteractive
  apt-get -y install postfix dovecot-imapd dovecot-sieve >/tmp/vps-manager-mail-apt.log 2>&1 || { tail -5 /tmp/vps-manager-mail-apt.log >&2; }
  install -d -m 0750 -o vmail -g vmail /var/vmail 2>/dev/null || { useradd --system --uid 5000 --user-group --home-dir /var/vmail --shell /usr/sbin/nologin vmail || true; install -d -m 0750 -o vmail -g vmail /var/vmail; }
+ # The workload service reads and repairs maildirs (vacation sweeps, webmail
+ # listings), so it needs the vmail group now that the mail store exists.
+ usermod -aG vmail vpsmanager 2>/dev/null || true
  cat > /etc/vps-manager/mail.env <<MILENV
 # SMTP submission used by the dashboard webmail (postfix on localhost).
 # Outbound delivery to the internet additionally depends on provider policy

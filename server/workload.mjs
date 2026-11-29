@@ -855,6 +855,10 @@ const operations={
    const mailRoot=resolve(vmailRoot);
    const dkimRoot=host?.dkimRoot||'/etc/vps-manager/dkim';
    const safe=name=>String(name||'').toLowerCase().replace(/\.{2,}/g,'_').replace(/[^a-z0-9._-]/g,'_');
+   // dovecot-lda delivers into <box>/Maildir/... while the skeleton the create
+   // action builds (and older backups) sits directly under <box>/; prefer the
+   // live layout whenever it exists.
+   const boxDir=(domain,local)=>{const root=join(mailRoot,domain,local);return existsSync(join(root,'Maildir'))?join(root,'Maildir'):root;};
    const action=values.action;
    if(action==='mailbox.create'){
     const domain=safe(values.domain),local=safe(values.local);
@@ -920,7 +924,7 @@ const operations={
    if(action==='quota'){
     // maildirsize holds the quota; dovecot reads it directly.
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     if(!existsSync(maildir))throw new Error('The mailbox does not exist.');
     const quotaBytes=Number(values.quotaMB||256)*1024*1024;
     writeFileSync(join(maildir,'maildirsize'),quotaBytes+'S\n',{mode:0o600});
@@ -929,7 +933,7 @@ const operations={
    if(action==='delivery'){
     // Inbound LMTP-equivalent: write the message into the Maildir if the mailbox exists and the quota allows.
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     if(!existsSync(join(maildir,'cur')))throw new Error('The mailbox does not exist on this server.');
     const content=Buffer.isBuffer(values.content)?values.content:Buffer.from(String(values.content||''),'base64');
     if(!content.length)throw new Error('An empty message is not deliverable.');
@@ -959,7 +963,7 @@ const operations={
    if(action==='restore'){
     // Restore a mailbox Maildir from a tar.gz; entries are validated like file extraction.
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     if(!existsSync(join(maildir,'cur')))throw new Error('Restore the mailbox first — it does not exist.');
     const archive=values.content instanceof Buffer?values.content:Buffer.from(String(values.content||''),'base64');
     const staging=join(mailRoot,'.restore-'+randomBytes(6).toString('hex'));
@@ -978,7 +982,7 @@ const operations={
    }
    if(action==='folders'||action==='list'){
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     if(!existsSync(join(maildir,'cur')))throw new Error('The mailbox does not exist on this server.');
     const folders=[{name:'INBOX',path:maildir},{name:'Junk',path:join(maildir,'.Junk')},{name:'Drafts',path:join(maildir,'.Drafts')},{name:'Sent',path:join(maildir,'.Sent')},{name:'Trash',path:join(maildir,'.Trash')}];
     return {ok:true,folders};
@@ -990,7 +994,7 @@ const operations={
    };
    if(action==='messages'){
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     const folderPath=folderPathFor(maildir,values.folder);
     const query=String(values.query||'').toLowerCase();
     const results=[];
@@ -1019,7 +1023,7 @@ const operations={
    }
    if(action==='message'){
     const domain=safe(values.domain),local=safe(values.local);
-    const maildir=join(mailRoot,domain,local);
+    const maildir=boxDir(domain,local);
     const folderPath=folderPathFor(maildir,values.folder);
     const file=basename(String(values.file||''));
     const inCur=join(folderPath,'cur',file),inNew=join(folderPath,'new',file);
