@@ -555,7 +555,13 @@ const operations={
     if(!target.startsWith(storeRoot+sep))throw new Error('Invalid storage path.');
     mkdirSync(dirname(target),{recursive:true,mode:0o770});
     writeFileSync(target,Buffer.from(String(values.content||''),'base64'),{mode:0o640});
-    spawnSync('chown',['vpsmanager:vpsmanager',target],{timeout:10_000});
+    try{
+     const passwd=readFileSync('/etc/passwd','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
+     const groupText=readFileSync('/etc/group','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
+     const uid=passwd?Number(passwd.split(':')[2]):NaN;
+     const gid=groupText?Number(groupText.split(':')[2]):NaN;
+     if(Number.isFinite(uid)&&Number.isFinite(gid)){chownSync(target,uid,gid);chmodSync(target,0o640);}
+    }catch{}
     spawnSync('chgrp',['vpsmanager',dirname(target)],{timeout:10_000});
     return {ok:true,path:String(values.path),size:statSync(target).size};
    }

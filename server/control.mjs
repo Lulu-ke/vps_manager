@@ -209,7 +209,6 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(!file.startsWith(storageRoot+sep)&&file!==storageRoot||!existsSync(file)||!statSync(file).isFile())throw fault(404,'gone','The linked object is gone.');
     store.run('UPDATE storage_tokens SET last_used=? WHERE id=?',Date.now(),row.tokenId);
     const stats=statSync(file);
-    console.error('[control] /f hit:',JSON.stringify({size:stats.size,contentType:row.contentType,name:row.name,uid:statSync(file).uid,readable:(()=>{try{readFileSync(file);return 'yes';}catch(problem){return problem.code;}})()}));
     const range=req.headers.range;
     const baseHeaders={'Content-Type':row.contentType,'Accept-Ranges':'bytes','Cache-Control':'private, max-age=60','X-Content-Type-Options':'nosniff'};
     if(range){
@@ -218,10 +217,10 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      if(Number.isNaN(start)||Number.isNaN(end)||start>end||start>=stats.size){res.writeHead(416,{'Content-Range':'bytes */'+stats.size});return res.end();}
      end=Math.min(end,stats.size-1);
      res.writeHead(206,{...baseHeaders,'Content-Range':'bytes '+start+'-'+end+'/'+stats.size,'Content-Length':end-start+1});
-     const ranged=createReadStream(file,{start,end});ranged.on('error',problem=>{console.error('[control] /f ranged stream error:',problem&&problem.code);if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return ranged.pipe(res);
+     const ranged=createReadStream(file,{start,end});ranged.on('error',()=>{if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return ranged.pipe(res);
     }
     res.writeHead(200,{...baseHeaders,'Content-Length':stats.size,'Content-Disposition':(req.query||'').includes('download')?'attachment; filename="'+row.name+'"':'inline'});
-    const stream=createReadStream(file);stream.on('error',problem=>{console.error('[control] /f stream error:',problem&&problem.code);if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return stream.pipe(res);
+    const stream=createReadStream(file);stream.on('error',()=>{if(!res.headersSent)send(res,404,{code:'gone',message:'The file is gone.'});else res.destroy();});return stream.pipe(res);
    }
    if(path.startsWith('/api/')){
     if(req.method==='POST'&&path.startsWith('/api/webhooks/github/')){
