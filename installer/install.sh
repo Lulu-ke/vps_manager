@@ -248,6 +248,39 @@ if ! curl --proto '=https' --tlsv1.2 --fail --silent --show-error --retry 5 --re
 fi
 vps-manager claim
 printf '\nInstalled %s. Monitoring and Security are connected; process/database/mail tools remain previews.\n' "$release_id"
+# Lean-RAM database profile when the engines are present (small-VPS default).
+if command -v mariadbd >/dev/null 2>&1 || systemctl list-unit-files 2>/dev/null | grep -q mariadb; then
+ cat > /etc/mysql/mariadb.conf.d/60-portside-lean.cnf <<'CNF'
+# Portside lean profile: small VPS, low RAM target, durability preserved.
+[mysqld]
+innodb_buffer_pool_size = 64M
+innodb_log_buffer_size = 8M
+key_buffer_size = 8M
+max_connections = 30
+performance_schema = OFF
+skip_name_resolve = ON
+tmp_table_size = 16M
+max_heap_table_size = 16M
+CNF
+ systemctl restart mariadb 2>/dev/null || true
+fi
+if command -v postgres >/dev/null 2>&1 || systemctl list-unit-files 2>/dev/null | grep -q "^postgresql"; then
+ PGVER=$(ls /etc/postgresql 2>/dev/null | head -1)
+ if [ -n "$PGVER" ]; then
+  mkdir -p "/etc/postgresql/$PGVER/main/conf.d"
+  cat > "/etc/postgresql/$PGVER/main/conf.d/99-portside-lean.conf" <<'PGCONF'
+# Portside lean profile
+shared_buffers = 32MB
+max_connections = 20
+effective_cache_size = 128MB
+work_mem = 2MB
+maintenance_work_mem = 32MB
+wal_buffers = 4MB
+autovacuum_max_workers = 2
+PGCONF
+  systemctl restart "postgresql@$PGVER-main" 2>/dev/null || systemctl restart postgresql 2>/dev/null || true
+ fi
+fi
 
 # Optional mail bundle: self-hosted SMTP/IMAP (postfix+dovecot). Only installed
 # when MAIL_BUNDLE=1 is exported; the dashboard works without it and reports
