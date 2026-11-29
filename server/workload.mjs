@@ -677,7 +677,7 @@ const operations={
       const domain=basename(dirname(boxDir)),local=basename(boxDir);
       const now=Date.now();
       for(const file of pending){
-       if(now-(statSync(file).mtimeMs)<90*1000)continue;
+       if(now-(statSync(file).mtimeMs)<20*1000)continue;
        let sender='';
        try{
         const text=readFileSync(file,'utf8');
@@ -735,6 +735,7 @@ const operations={
      mkdirSync(join(maildir,'cur'),{recursive:true,mode:0o700});
      mkdirSync(join(maildir,'new'),{recursive:true,mode:0o700});
      mkdirSync(join(maildir,'tmp'),{recursive:true,mode:0o700});
+     spawnSync('chown',['-R','vmail:vmail',maildir],{timeout:10_000});
     }
     for(const folder of ['Drafts','Sent','Trash','Junk']){
      if(!existsSync(join(maildir,'.'+folder))){
@@ -749,6 +750,7 @@ const operations={
     const existing=existsSync(mapsPath)?readFileSync(mapsPath,'utf8').split('\n').filter(line=>line&&line.split(/\s+/)[0]!==local+'@'+domain):[];
     writeFileSync(mapsPath,existing.join('\n')+(existing.length?'\n':'')+entry,{mode:0o644});
     spawnSync('postmap',[mapsPath],{timeout:15_000});
+    spawnSync('chmod',['0644',mapsPath,mapsPath+'.db'],{timeout:10_000});
     return {ok:true,maildir};
    }
    if(action==='mailbox.delete'){
@@ -761,6 +763,7 @@ const operations={
      const kept=readFileSync(mapsPath,'utf8').split('\n').filter(line=>line&&line.split(/\s+/)[0]!==local+'@'+domain);
      writeFileSync(mapsPath,kept.join('\n')+(kept.length?'\n':''),{mode:0o644});
      spawnSync('postmap',[mapsPath],{timeout:15_000});
+     spawnSync('chmod',['0644',mapsPath,mapsPath+'.db'],{timeout:10_000});
     }
     return {ok:true};
    }
@@ -777,8 +780,12 @@ const operations={
     mkdirSync(dirname(passwdPath),{recursive:true});
     let lines=existsSync(passwdPath)?readFileSync(passwdPath,'utf8').split('\n').filter(line=>line&&!line.startsWith(local+'@'+domain+':')):[];
     lines.push(local+'@'+domain+':'+hashResult.stdout.trim());
-    writeFileSync(passwdPath,lines.join('\n')+'\n',{mode:0o600});
-    try{chownSync(passwdPath,5000,5000);}catch{}
+    writeFileSync(passwdPath,lines.join('\n')+'\n',{mode:0o640});
+    try{
+     const groupLine=readFileSync('/etc/group','utf8').split('\n').find(line=>line.startsWith('dovecot:'));
+     const dovecotGid=groupLine?Number(groupLine.split(':')[2]):NaN;
+     chownSync(passwdPath,0,Number.isFinite(dovecotGid)?dovecotGid:0);
+    }catch{}
     return {ok:true};
    }
    if(action==='quota'){

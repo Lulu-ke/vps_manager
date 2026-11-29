@@ -270,11 +270,12 @@ MILENV
  postconf -e "virtual_gid_maps=static:5000" 2>/dev/null || true
  postconf -e "mynetworks=127.0.0.0/8 [::1]/128" 2>/dev/null || true
  postconf -e "home_mailbox=" 2>/dev/null || true
- postconf -e "virtual_transport=dovecot" 2>/dev/null || true
+ postconf -e "virtual_transport=virtual" 2>/dev/null || true
  grep -q "^dovecot" /etc/postfix/master.cf 2>/dev/null || cat >> /etc/postfix/master.cf <<'MCF'
 dovecot   unix  -       n       n       -       -       pipe
   flags=DRhu user=vmail:vmail argv=/usr/lib/dovecot/dovecot-lda -f ${sender} -d ${recipient}
 MCF
+ chmod 0644 /etc/vps-manager/mail-maps /etc/vps-manager/mail-maps.db 2>/dev/null || true
  touch /etc/vps-manager/mail-domains /etc/vps-manager/mail-maps
  postmap /etc/vps-manager/mail-maps 2>/dev/null || true
  cat > /tmp/99-vm-24.conf <<DOVECONF
@@ -317,12 +318,13 @@ mail_location = maildir:/var/vmail/%d/%n
 first_valid_uid = 5000
 last_valid_uid = 5000
 DOVECONF
- if doveconf -c /tmp/99-vm-24.conf -n >/dev/null 2>&1; then install -m 0644 /tmp/99-vm-24.conf /etc/dovecot/conf.d/99-vps-manager.conf; else install -m 0644 /tmp/99-vm-23.conf /etc/dovecot/conf.d/99-vps-manager.conf; fi
+ install -m 0644 /tmp/99-vm-24.conf /etc/dovecot/conf.d/99-vps-manager.conf
+ if ! doveconf -n >/dev/null 2>&1; then install -m 0644 /tmp/99-vm-23.conf /etc/dovecot/conf.d/99-vps-manager.conf; fi
  rm -f /tmp/99-vm-24.conf /tmp/99-vm-23.conf
  touch /etc/dovecot/vmail.passwd
  chmod 0644 /etc/dovecot/conf.d/99-vps-manager.conf
- chmod 0600 /etc/dovecot/vmail.passwd
- chown vmail:vmail /etc/dovecot/vmail.passwd
+ chgrp dovecot /etc/dovecot/vmail.passwd
+ chmod 0640 /etc/dovecot/vmail.passwd
  systemctl enable --now dovecot.service >/dev/null 2>&1 || true
  systemctl reload postfix.service >/dev/null 2>&1 || systemctl restart postfix.service >/dev/null 2>&1 || true
 fi
