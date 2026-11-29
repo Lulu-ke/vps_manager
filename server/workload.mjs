@@ -267,7 +267,7 @@ function sieveMessage(text){
 export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,zoneSync=(values)=>syncDnsZones(values,host),dashboardWriter=(values)=>writeDashboardDomain(values,host),domainWriter=(h,c)=>writeAppDomain(h,c,host),health=healthCheck,users=ensureUser,ctl=(operation,args)=>defaultCtl(operation,args),workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
- const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('daemon-reload');try{spawnSync('systemctl',['reset-failed','vps-app-'+slug],{timeout:15_000});}catch{}ctl('restart','vps-app-'+slug);};
+ const defaultStart=(slug,unit)=>{unitWriter(slug,{...unit,workRoot:root});ctl('daemon-reload');try{spawnSync('systemctl',['reset-failed','vps-app-'+slug],{timeout:15_000});}catch{}ctl('stop','vps-app-'+slug);ctl('start','vps-app-'+slug);};
  const launch=startProcess||defaultStart;
  const used=new Map();
  function materialize(slug,revision,files){
@@ -382,7 +382,7 @@ const operations={
    let probe={healthy:false,status:0};
    try{spawnSync('chown',['-R',appUser(values.slug)+':'+appUser(values.slug),resolve(root,values.slug)],{timeout:120_000});}catch{}
    if(plan.kind==='static'){probe={healthy:true,status:200};}
-   else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
+   else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',values.healthTimeout||host?.healthTimeout);}
    if(!probe.healthy){
     if(plan.kind!=='static'){try{ctl('stop','vps-app-'+values.slug);}catch{}}
     return {ok:false,error:'The application did not pass its health check.',logPath};
@@ -402,7 +402,7 @@ const operations={
    let probe={healthy:false,status:0};
    try{spawnSync('chown',['-R',appUser(values.slug)+':'+appUser(values.slug),resolve(root,values.slug)],{timeout:120_000});}catch{}
    if(values.recipe==='static'){probe={healthy:true,status:200};}
-   else{launch(values.slug,{cwd:result.release,port:values.port,execStart:values.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
+   else{launch(values.slug,{cwd:result.release,port:values.port,execStart:values.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',values.healthTimeout||host?.healthTimeout);}
    if(!probe.healthy){
     if(values.recipe!=='static'){try{ctl('stop','vps-app-'+values.slug);}catch{}}
     return {ok:false,error:'The application did not pass its health check.',logPath:result.logPath,health:probe};

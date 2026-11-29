@@ -381,7 +381,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
       store.run('INSERT INTO builds(app_id,revision_id,job_id,state,created_at) VALUES(?,?,?,?,?)',app.id,rev.lastInsertRowid,'b'+revision,'queued',Date.now());
       return rev;
      });
-     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',framework:entry.framework,port:app.port,healthPath:entry.healthPath,memoryMax:entry.memoryMax||'512M',repo:entry.repo,branch:entry.branch,token:'',url:githubBase+'/'+entry.repo+'/tar.gz/refs/heads/'+entry.branch,startCmd:entry.startCmd||undefined,buildCmd:entry.buildCmd||undefined,env:registry.getEnv(slug)}});
+     enqueueBuildJob({jobId:'b'+revision,payload:{jobId:'b'+revision,slug,revision,recipe:'auto',kind:'auto',framework:entry.framework,port:app.port,healthPath:entry.healthPath,memoryMax:entry.memoryMax||'512M',healthTimeout:entry.id==='n8n'?480_000:undefined,repo:entry.repo,branch:entry.branch,token:'',url:githubBase+'/'+entry.repo+'/tar.gz/refs/heads/'+entry.branch,startCmd:entry.startCmd||undefined,buildCmd:entry.buildCmd||undefined,env:registry.getEnv(slug)}});
      store.audit('catalog.deploy');
      return send(res,201,{ok:true,slug,revision,port:app.port,database:databaseInfo?{id:databaseInfo.id,engine:databaseInfo.engine,name:databaseInfo.name,user:databaseInfo.user,password:databaseInfo.password}:null,webhookPath:'/api/webhooks/github/'+slug,note:entry.name+' is deploying; watch it on the application page.'});
     }
