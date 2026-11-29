@@ -537,7 +537,7 @@ const operations={
      const staging=join(rootPath,'.extract-'+random(6).toString('hex'));
      mkdirSync(staging,{recursive:true});
      try{
-      const result=spawnSync('unzip','-q','-o',target,'-d',staging,{timeout:120_000});
+      const result=spawnSync('unzip',['-q','-o',target,'-d',staging],{timeout:120_000});
       if(result.status!==0)throw new Error('Extraction failed on the server (is unzip installed?).');
       const safeInto=entry=>{const resolvedEntry=resolve(staging,entry);if(!resolvedEntry.startsWith(staging))throw new Error('The archive contains unsafe paths.');};
       for(const entry of readdirSync(staging))safeInto(entry);

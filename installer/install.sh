@@ -99,7 +99,7 @@ printf 'Preflight passed: %s %s, %s, %s MiB RAM, %s MiB free.\n' "$ID" "$VERSION
 ((check_only==0)) || exit 0
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
-apt-get install -y -qq ca-certificates curl xz-utils nginx python3-venv
+apt-get install -y -qq ca-certificates curl xz-utils nginx python3-venv unzip
 install -d -m 0755 /opt/vps-manager /opt/vps-manager/releases /etc/vps-manager /var/lib/vps-manager-acme
 if [[ ! -x /opt/vps-manager/node/bin/node ]]; then
  node_version=24.22.3
