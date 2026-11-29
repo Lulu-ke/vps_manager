@@ -88,6 +88,10 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }finally{draining=false;}
  }
  const workRoot=resolve(config.workDirectory||'/var/lib/vps-manager-work');
+ async function syncDnsZone(zoneId){
+  const zone=registry.dnsZone(zoneId);
+  await workload.call('dns.sync',{zone:zone.zone,serverIP:config.serverIP,records:zone.records}).catch(error=>{throw fault(502,'dns_sync_failed',error.message);});
+ }
  async function syncApplicationNginx(){
   const servers=registry.listApplications().map(app=>({slug:app.slug,port:app.port,serverIP:config.serverIP,kind:app.kind,root:join(workRoot,app.slug,'current')}));
   await workload.call('nginx.sync',{servers,serverIP:config.serverIP});
@@ -109,6 +113,62 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   const destination=JSON.parse(raw);
   return workload.call('backup.push',{file,destination,keyB64:store.getSecret('backup.offhost.key')||''});
  }
+ function readReleaseVersion(){
+  try{return readFileSync(config.versionFile||'/opt/vps-manager/current/version.txt','utf8').trim();}catch{return 'unknown';}
+ }
+ function notifyOwner(subject,body){
+  const settings=notifications();
+  if(!settings.enabled||!settings.email)return false;
+  workload.call('mail',{action:'notify.send',to:settings.email,subject:String(subject).slice(0,200),body:String(body).slice(0,8000)}).catch(()=>{});
+  return true;
+ }
+ function ownerExists(){try{return Boolean(store.one('SELECT id FROM owners LIMIT 1'));}catch{return false;}}
+ function announceUpdate(){
+  const version=readReleaseVersion();
+  if(version==='unknown')return;
+  let previous=null;try{previous=store.getSecret('announce.version');}catch{}
+  if(previous===version)return;
+  try{store.setSecret('announce.version',version);}catch{}
+  if(!ownerExists()||previous===null)return; // first install records the version silently
+  const body=['Your server manager was updated.','','Previous version: '+(previous||'first run'),'Current version: '+version,'','The dashboard kept running throughout; applications and data are unaffected.','Release notes: https://github.com/Lulu-ke/vps_manager/releases','','Sent automatically once per update.'].join('\n');
+  notifyOwner('['+(config.name||'Portside')+'] Updated to '+version,body);
+  store.audit('platform.update.announced');
+ }
+ function crashReport(kind,error){
+  try{
+   const now=Date.now();
+   let last=0;try{last=Number(store.getSecret('crash.mail.stamp')||0);}catch{}
+   if(now-last<60*60*1000)return;
+   try{store.setSecret('crash.mail.stamp',String(now));}catch{}
+   const stack=String(error&&error.stack||error||'').slice(0,2000);
+   notifyOwner('['+(config.name||'Portside')+'] Crash report: '+kind,['An internal error occurred on your server.','','Kind: '+kind,'Time: '+new Date().toISOString(),'',''+stack,'','The dashboard is still running. If crashes repeat, check the journal: journalctl -u vps-manager'].join('\n'));
+   store.audit('platform.crash.reported');
+  }catch{}
+ }
+ async function dailyDigest(){
+  try{
+   if(!ownerExists())return;
+   let since=0;try{since=Number(store.getSecret('digest.builds.since')||0);}catch{}
+   const failed=store.db.prepare('SELECT b.id,b.job_id,b.error,a.slug FROM builds b JOIN applications a ON a.id=b.app_id WHERE b.id>? AND b.state=? ORDER BY b.id').all(since,'failed');
+   let maxId=since;
+   const services=[];
+   try{const status=await agent();for(const service of status.services||[])if(!['active','inactive'].includes(service.state))services.push((service.name||'service')+' = '+service.state);}catch{}
+   const lines=[];
+   if(failed.length)lines.push('Failed builds ('+failed.length+'):');
+   for(const build of failed.slice(-5)){maxId=Math.max(maxId,build.id);lines.push(' - '+(build.slug||'app')+' '+build.job_id+': '+(build.error||'build failed'));}
+   if(services.length)lines.push('Services not running ('+services.length+'):');
+   for(const item of services.slice(-5))lines.push(' - '+item);
+   try{store.setSecret('digest.builds.since',String(maxId||since));}catch{}
+   const servicesHash=createHash('sha256').update(services.sort().join('|')).digest('hex');
+   let previousServices=null;try{previousServices=store.getSecret('digest.services.hash');}catch{}
+   if(failed.length===0&&previousServices===servicesHash)return; // nothing new since the last report
+   try{store.setSecret('digest.services.hash',servicesHash);}catch{}
+   if(!lines.length)return;
+   notifyOwner('['+(config.name||'Portside')+'] Daily report: '+failed.length+' failed builds, '+services.length+' services down',lines.join('\n')+'\n\nSent automatically every 24 hours.');
+  }catch{}
+ }
+ const digestTimer=setInterval(()=>{dailyDigest();},24*60*60*1000);if(digestTimer.unref)digestTimer.unref();
+ setTimeout(()=>{announceUpdate();dailyDigest();},90_000).unref?.();
  const alertMailStamp=new Map();
  function queueAlertEmail(rule,severity,message){
   try{
@@ -545,6 +605,43 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(405,'method_not_allowed','Unsupported method.');
     }
+    if(path==='/api/dns'&&req.method==='GET'){
+     requireSession(req,'owner');
+     return send(res,200,{zones:registry.dnsZones(),nameservers:['ns1.'+(config.dashboardDomain||'set-domain.example'),'ns2.'+(config.dashboardDomain||'set-domain.example')],serverIP:config.serverIP});
+    }
+    if(path==='/api/dns/zones'&&req.method==='POST'){
+     requireSession(req,'owner',true);
+     const values=await body(req);
+     let zone;
+     try{zone=registry.dnsZoneCreate(values.zone,config.serverIP);}
+     catch(error){const message=error.message||'Invalid zone.';throw fault(String(message).includes('already managed')?409:400,'dns_zone_invalid',message);}
+     await syncDnsZone(zone.id);
+     return send(res,201,{ok:true,zone:registry.dnsZone(zone.id)});
+    }
+    if(path.match(/^\/api\/dns\/zones\/\d+$/)&&req.method==='DELETE'){
+     requireSession(req,'owner',true);
+     const zoneId=Number(path.split('/')[4]);
+     const removed=registry.dnsZoneDelete(zoneId);
+     await workload.call('dns.zone.remove',{zone:removed.zone}).catch(()=>{});
+     return send(res,200,{ok:true});
+    }
+    if(path.match(/^\/api\/dns\/zones\/\d+\/records$/)&&req.method==='POST'){
+     requireSession(req,'owner',true);
+     const zoneId=Number(path.split('/')[4]);
+     const values=await body(req);
+     try{registry.dnsRecordCreate(zoneId,values);}
+     catch(error){throw fault(400,'dns_record_invalid',error.message||'Invalid record.');}
+     await syncDnsZone(zoneId);
+     return send(res,201,{ok:true,zone:registry.dnsZone(zoneId)});
+    }
+    if(path.match(/^\/api\/dns\/records\/\d+$/)&&req.method==='DELETE'){
+     requireSession(req,'owner',true);
+     const recordId=Number(path.split('/')[4]);
+     const removed=registry.dnsRecordDelete(recordId);
+     await syncDnsZone(removed.zone_id).catch(()=>{});
+     return send(res,200,{ok:true});
+    }
+
     if(path.match(/^\/api\/applications\/[^/]+\/domains$/)||path.match(/^\/api\/applications\/[^/]+\/domains\/\d+$/)||path==='/api/domains'){
      requireSession(req,'owner',true);
      const values=req.method==='GET'||req.method==='DELETE'?{}:await body(req);
@@ -1101,6 +1198,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   }catch(error){if(!error.status)console.error('[control] internal error:',error&&error.stack||error);send(res,error.status||500,{code:error.code||'internal_error',message:error.status?error.message:'The request could not be completed.'});}
  });
  server.requestTimeout=15_000;server.headersTimeout=10_000;server.keepAliveTimeout=5000;
- return {server,store,runJob,tickScheduler,close:()=>new Promise(resolve=>{if(schedulerTimer)clearInterval(schedulerTimer);if(backupTimer)clearInterval(backupTimer);if(vacationTimer)clearInterval(vacationTimer);if(alertTimer)clearInterval(alertTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
+ const crashHandler=(kind)=>(error)=>{crashReport(kind,error);};
+ try{process.on('uncaughtException',crashHandler('uncaughtException'));process.on('unhandledRejection',crashHandler('unhandledRejection'));}catch{}
+ return {server,store,runJob,tickScheduler,announce:announceUpdate,digest:dailyDigest,crashReport,close:()=>new Promise(resolve=>{if(digestTimer)clearInterval(digestTimer);if(schedulerTimer)clearInterval(schedulerTimer);if(backupTimer)clearInterval(backupTimer);if(vacationTimer)clearInterval(vacationTimer);if(alertTimer)clearInterval(alertTimer);for(const timer of jobTimers.splice(0))clearTimeout(timer);server.close(()=>{try{store.close();}catch{}resolve();});})};
 }
 if(isDirectExecution(import.meta.url)){process.umask(0o077);const config=JSON.parse(readFileSync(process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json','utf8'));const control=createControl(config);if(existsSync(config.controlSocket)){if(!lstatSync(config.controlSocket).isSocket())throw new Error('Control socket path is occupied.');unlinkSync(config.controlSocket);}control.server.listen(config.controlSocket,()=>chmodSync(config.controlSocket,0o660));for(const signal of ['SIGTERM','SIGINT'])process.on(signal,()=>control.close().then(()=>process.exit(0)));}

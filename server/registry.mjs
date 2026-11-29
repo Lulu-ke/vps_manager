@@ -14,6 +14,8 @@ export function jobId(now){return 'b'+new Date(now()).toISOString().replace(/\D/
 export function createRegistry(store,{now=Date.now}={}){
  const db=store.db;
  db.exec(`CREATE TABLE IF NOT EXISTS applications(id INTEGER PRIMARY KEY AUTOINCREMENT, slug TEXT UNIQUE NOT NULL, framework TEXT NOT NULL, kind TEXT NOT NULL, port INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'creating', health_path TEXT NOT NULL DEFAULT '/', current_revision TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS dns_zones(id INTEGER PRIMARY KEY AUTOINCREMENT, zone TEXT UNIQUE NOT NULL, created_at INTEGER NOT NULL);
+ CREATE TABLE IF NOT EXISTS dns_records(id INTEGER PRIMARY KEY AUTOINCREMENT, zone_id INTEGER NOT NULL, name TEXT NOT NULL DEFAULT '', type TEXT NOT NULL, value TEXT NOT NULL, ttl INTEGER NOT NULL DEFAULT 3600, priority INTEGER, created_at INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS revisions(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, revision TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'building', created_at INTEGER NOT NULL, UNIQUE(app_id, revision));
  CREATE TABLE IF NOT EXISTS builds(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, revision_id INTEGER NOT NULL, job_id TEXT NOT NULL UNIQUE, state TEXT NOT NULL DEFAULT 'queued', error TEXT, created_at INTEGER NOT NULL, finished_at INTEGER);
  CREATE TABLE IF NOT EXISTS app_env(id INTEGER PRIMARY KEY AUTOINCREMENT, app_id INTEGER NOT NULL, key TEXT NOT NULL, UNIQUE(app_id,key));
@@ -166,5 +168,67 @@ function secretId(appId,key){return 'appenv.'+appId+'.'+key;}
   db.prepare('DELETE FROM app_domains WHERE id=?').run(domainId);
   return row.hostname;
  }
- return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,listRevisions,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery,domains,addDomain,updateDomainCertificate,removeDomain};
+const DNS_TYPES=['A','AAAA','CNAME','MX','TXT','NS','CAA','SRV'];
+const ZONE_RE=/^(?!-)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})+$/;
+function dnsZoneRow(id){const row=one('SELECT * FROM dns_zones WHERE id=?',id);if(!row)throw new Error('Unknown DNS zone.');return row;}
+function dnsRecords(zoneId){return db.prepare('SELECT id,name,type,value,ttl,priority FROM dns_records WHERE zone_id=? ORDER BY id').all(zoneId);}
+function validateRecord(values){
+ const type=String(values.type||'').toUpperCase();
+ if(!DNS_TYPES.includes(type))throw new Error('Unsupported record type. Use one of: '+DNS_TYPES.join(', ')+'.');
+ const name=String(values.name||'').trim().toLowerCase();
+ if(name&&!/^(?!-)[a-z0-9-]{1,63}(\.[a-z0-9-]{1,63})*$/.test(name))throw new Error('Record names use lowercase letters, numbers and dashes.');
+ if(type==='CNAME'&&name==='')throw new Error('The zone apex cannot be a CNAME.');
+ const value=String(values.value||'').trim();
+ if(!value||value.length>512)throw new Error('Record value is required (max 512 characters).');
+ if(type==='A'&&!/^(\d{1,3}\.){3}\d{1,3}$/.test(value))throw new Error('A records need an IPv4 address.');
+ if(type==='AAAA'&&!value.includes(':'))throw new Error('AAAA records need an IPv6 address.');
+ if(type==='MX'&&!/^[^@\s]+\.[a-z0-9.-]+$/.test(value.replace(/\.$/,'')))throw new Error('MX records need a hostname.');
+ if(type==='CNAME'&&dnsRecords(values.zoneId).some(r=>r.name===name&&r.type!=='CNAME'))throw new Error('A CNAME cannot coexist with other records on the same name.');
+ if((type==='MX'||type==='SRV')&&values.priority!==undefined&&!Number.isInteger(Number(values.priority)))throw new Error('Priority must be a whole number.');
+ const ttl=Number.isInteger(Number(values.ttl))&&Number(values.ttl)>=60&&Number(values.ttl)<=86400?Number(values.ttl):3600;
+ return {name,type,value,ttl,priority:(type==='MX'||type==='SRV')?Number(values.priority||10):null};
+}
+function dnsZoneListInternal(){
+ return db.prepare('SELECT z.id,z.zone,z.created_at AS createdAt,(SELECT COUNT(*) FROM dns_records r WHERE r.zone_id=z.id) AS recordCount FROM dns_zones z ORDER BY z.id').all();
+}
+function dnsZoneCreate(zoneRaw,serverIP){
+ const zone=String(zoneRaw||'').trim().toLowerCase().replace(/\.$/,'');
+ if(!ZONE_RE.test(zone))throw new Error('Enter a valid zone like example-ltd.net.');
+ return store.transaction(()=>{
+  if(one('SELECT id FROM dns_zones WHERE zone=?',zone))throw new Error('That zone is already managed here.');
+  const info=run('INSERT INTO dns_zones(zone,created_at) VALUES(?,?)',zone,now());
+  // delegation records: nameservers + glue, so the registrar only needs ns1/ns2
+  run('INSERT INTO dns_records(zone_id,name,type,value,ttl,priority,created_at) VALUES(?,?,?,?,?,NULL,?)',info.lastInsertRowid,'','NS','ns1.'+zone+'.',86400,now());
+  run('INSERT INTO dns_records(zone_id,name,type,value,ttl,priority,created_at) VALUES(?,?,?,?,?,NULL,?)',info.lastInsertRowid,'','NS','ns2.'+zone+'.',86400,now());
+  run('INSERT INTO dns_records(zone_id,name,type,value,ttl,priority,created_at) VALUES(?,?,?,?,?,NULL,?)',info.lastInsertRowid,'ns1','A',serverIP,86400,now());
+  run('INSERT INTO dns_records(zone_id,name,type,value,ttl,priority,created_at) VALUES(?,?,?,?,?,NULL,?)',info.lastInsertRowid,'ns2','A',serverIP,86400,now());
+  store.audit('dns.zone.create');
+  return dnsZone(info.lastInsertRowid);
+ });
+}
+function dnsZone(id){const row=dnsZoneRow(id);return {...row,records:dnsRecords(row.id)};}
+function dnsZoneDelete(id){
+ const row=dnsZoneRow(id);
+ store.transaction(()=>{
+  run('DELETE FROM dns_records WHERE zone_id=?',id);
+  run('DELETE FROM dns_zones WHERE id=?',id);
+ });
+ store.audit('dns.zone.delete');
+ return row;
+}
+function dnsRecordCreate(zoneId,values){
+ const row=dnsZoneRow(zoneId);
+ const record=validateRecord({...values,zoneId});
+ const info=store.transaction(()=>run('INSERT INTO dns_records(zone_id,name,type,value,ttl,priority,created_at) VALUES(?,?,?,?,?,?,?)',zoneId,record.name,record.type,record.value,record.ttl,record.priority,now()));
+ store.audit('dns.record.create');
+ return record;
+}
+function dnsRecordDelete(recordId){
+ const row=one('SELECT * FROM dns_records WHERE id=?',recordId);
+ if(!row)throw new Error('Unknown DNS record.');
+ run('DELETE FROM dns_records WHERE id=?',recordId);
+ store.audit('dns.record.delete');
+ return row;
+}
+ return {application,listApplications,createApplication,enqueueBuild,queuedBuild,finishBuild,markRevisionLive,setApplicationStatus,setEnv,listRevisions,envKeys,getEnv,deleteEnv,addVolume,volumes,builds,revisions,deleteApplication,setGithubLink,githubLink,clearGithubLink,githubToken,setWebhookSecret,webhookSecret,recordDelivery,domains,addDomain,updateDomainCertificate,removeDomain,dnsZones:dnsZoneListInternal,dnsZone,dnsZoneCreate,dnsZoneDelete,dnsRecordCreate,dnsRecordDelete};
 }

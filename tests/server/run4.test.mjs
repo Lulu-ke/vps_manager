@@ -333,3 +333,100 @@ test('Run 4: catalog deploy creates app, provisions database, sets env, queues b
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+test('Run 4: managed DNS — zone create with glue, record CRUD, sync + removal',async()=>{
+ const directory=mkdtempSync(join(work,'r4dns-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const syncs=[],removals=[];
+ const workload={call:async(operation,payload)=>{
+  if(operation==='dns.sync'){syncs.push(payload);return {ok:true};}
+  if(operation==='dns.zone.remove'){removals.push(payload.zone);return {ok:true};}
+  return {ok:true};
+ }};
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:1,memoryUsagePercent:2,diskTotal:100,diskAvailable:50,load:[0,0,0],services:[]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'DNS owner',email:'dns-owner@example.org',password:'Dns-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const listed=await browser.request('/api/dns');
+  assert.equal(listed.status,200);assert.equal(listed.data.zones.length,0);assert.equal(listed.data.serverIP,'95.211.164.33');
+  const created=await browser.request('/api/dns/zones','POST',{zone:'example-ltd.net'});
+  assert.equal(created.status,201,'zone created: '+JSON.stringify(created.data));
+  assert.equal(created.data.zone.records.length,4,'NS x2 + glue x2 seeded');
+  assert.equal(syncs.length,1,'zone synced to the nameserver');
+  assert.deepEqual(syncs[0].records.map(r=>r.type),['NS','NS','A','A'],'glue + delegation records');
+  assert.equal(syncs[0].serverIP,'95.211.164.33');
+  const dup=await browser.request('/api/dns/zones','POST',{zone:'example-ltd.net'});
+  assert.equal(dup.status,409,'duplicate zone refused');
+  const bad=await browser.request(`/api/dns/zones/${created.data.zone.id}/records`,'POST',{type:'BOGUS',value:'x'});
+  assert.equal(bad.status,400,'bad record type refused');
+  const rec=await browser.request(`/api/dns/zones/${created.data.zone.id}/records`,'POST',{name:'www',type:'A',value:'95.211.164.33',ttl:600});
+  assert.equal(rec.status,201,'A record added: '+JSON.stringify(rec.data));assert.equal(syncs.length,2,'re-synced after record add');
+  const listed2=await browser.request('/api/dns');
+  assert.equal(listed2.data.zones[0].recordCount,5,'record count reflects the new record');
+  const del=await browser.request(`/api/dns/records/${rec.data.zone.records.find(r=>r.name==='www').id}`,'DELETE');
+  assert.equal(del.status,200,'record removed');
+  const removed=await browser.request(`/api/dns/zones/${created.data.zone.id}`,'DELETE');
+  assert.equal(removed.status,200,'zone removed');
+  assert.deepEqual(removals,['example-ltd.net'],'nameserver zone file removed');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
+
+test('Run 4: update announcement on version bump, crash report rate limit, daily digest',async()=>{
+ const directory=mkdtempSync(join(work,'r4mail-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const store=openStore(join(dataDir));
+ const versionFile=join(directory,'version.txt');
+ writeFileSync(versionFile,'0.1.0-alpha.46\n');
+ const mails=[];
+ const workload={call:async(operation,payload)=>{
+  if(operation==='mail'&&payload.action==='notify.send')mails.push({subject:payload.subject,to:payload.to});
+  return {ok:true};
+ }};
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),versionFile,workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:1,memoryUsagePercent:2,diskTotal:100,diskAvailable:50,load:[0,0,0],services:[{name:'nginx',state:'failed'}]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Notify owner',email:'notify-owner@example.org',password:'Notify-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  await browser.request('/api/settings/notifications','POST',{enabled:true,email:'notify-owner@example.org'});
+  // first boot: version recorded silently, no announcement email
+  await control.announce();
+  assert.equal(mails.filter(m=>m.subject.includes('Updated')).length,0,'no announcement on first install');
+  // version bump -> exactly one announcement
+  writeFileSync(versionFile,'0.1.0-alpha.47\n');
+  await control.announce();
+  const announced=mails.filter(m=>m.subject.includes('Updated to'));
+  assert.equal(announced.length,1,'announcement on bump');assert.match(announced[0].subject,/alpha\.47/);
+  await control.announce();
+  assert.equal(mails.filter(m=>m.subject.includes('Updated to')).length,1,'no duplicate announcement');
+  // crash report: one per hour window
+  control.crashReport('test-crash',new Error('boom'));
+  const crashes=mails.filter(m=>m.subject.includes('Crash report'));
+  assert.equal(crashes.length,1,'crash report emailed');
+  control.crashReport('test-crash-2',new Error('bang'));
+  assert.equal(mails.filter(m=>m.subject.includes('Crash report')).length,1,'rate limited to one per hour');
+  // digest: a failed build + a down service -> one report, watermark advanced
+  const slugRow=store.db.prepare('INSERT INTO applications(slug,framework,kind,port,status,health_path,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)');
+  const appRow=slugRow.run('digest-app','node','process',8100,'live','/',Date.now(),Date.now());
+  store.db.prepare('INSERT INTO builds(app_id,revision_id,job_id,state,error,created_at) VALUES(?,?,?,?,?,?)').run(appRow.lastInsertRowid,1,'b-digest-1','failed','npm install exploded',Date.now());
+  await control.digest();
+  const digests=mails.filter(m=>m.subject.includes('Daily report'));
+  assert.equal(digests.length,1,'digest emailed with failures');
+  assert.match(digests[0].subject,/1 failed builds, 1 services down/);
+  await control.digest();
+  assert.equal(mails.filter(m=>m.subject.includes('Daily report')).length,1,'digest does not repeat (watermark)');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});
