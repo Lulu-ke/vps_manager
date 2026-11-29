@@ -437,12 +437,15 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      }
      throw fault(404,'not_implemented','This file operation is not connected yet.');
     }
-    if(path==='/api/databases'||path.match(/^\/api\/databases\/\d+$/)){
+    if(path==='/api/databases'||path.match(/^\/api\/databases\/\d+(\/password)?$/)){
      requireSession(req,'owner',true);
      const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req);
      if(req.method==='GET'){
       const rows=store.db.prepare('SELECT id,engine,name,user,created_at AS createdAt FROM databases ORDER BY id DESC').all();
-      const tools=await workload.call('databases',{action:'webtools'}).catch(()=>({phpmyadmin:false,adminer:false,pgadmin:false}));
+      const net=await import('node:net');
+      const listening=port=>new Promise(resolve=>{const socket=net.default.connect({host:'127.0.0.1',port},()=>{socket.destroy();resolve(true);});socket.on('error',()=>resolve(false));socket.setTimeout(1200,()=>{socket.destroy();resolve(false);});});
+      const pmaPort=Number(config.phpmyadminPort)||8406,pgaPort=Number(config.pgadminPort)||8405;
+      const tools={phpmyadmin:await listening(pmaPort),adminer:await listening(pmaPort),pgadmin:await listening(pgaPort)};
       const webtools={};
       if(tools.phpmyadmin)webtools.phpmyadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/';
       if(tools.adminer)webtools.adminer='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/adminer/';

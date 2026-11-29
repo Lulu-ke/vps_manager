@@ -80,7 +80,11 @@ test('Run 4: backup volumes, retention, off-host, alerts, history, sessions, aud
  const store=openStore(join(dataDir));
  const workload=await testWorkload(workRoot,{storageRoot,vmailRoot,dkimRoot,mailConfigRoot,binaries:{mysqldump:fakeMysqldump,scp:fakeScp,mysql:fakeMysql},logrotatePath:join(directory,'logrotate-vps-manager'),journaldConfPath:join(directory,'journald-vps-manager.conf')});
  let alertWebhooks=[];
- const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workDirectory:workRoot,backupDirectory:backupDir,workload:{call:workload.call},notifier:payload=>{alertWebhooks.push(payload);return Promise.resolve();}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[{name:'vps-manager.service',state:'active'},{name:'vps-agent.service',state:'failed'}]})});
+ const probeServer=http.createServer((request,response)=>{response.end('probe');});
+ await new Promise(resolve=>probeServer.listen(0,'127.0.0.1',resolve));
+ probeServer.unref();
+ const probePort=probeServer.address().port;
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),phpmyadminPort:probePort,workDirectory:workRoot,backupDirectory:backupDir,workload:{call:workload.call},notifier:payload=>{alertWebhooks.push(payload);return Promise.resolve();}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[{name:'vps-manager.service',state:'active'},{name:'vps-agent.service',state:'failed'}]})});
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
  try{
   const browser=clientFor(control);
@@ -241,7 +245,11 @@ test('Run 4 regression: platform rename, database remote flag, web tools probe, 
   return {ok:true};
  }};
  const store=openStore(join(dataDir));
- const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[]})});
+ const probeServer=http.createServer((request,response)=>{response.end('probe');});
+ await new Promise(resolve=>probeServer.listen(0,'127.0.0.1',resolve));
+ probeServer.unref();
+ const probePort=probeServer.address().port;
+  const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),phpmyadminPort:probePort,workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[]})});
  await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
  try{
   const browser=clientFor(control);
@@ -262,7 +270,7 @@ test('Run 4 regression: platform rename, database remote flag, web tools probe, 
   assert.ok(dbCall&&payloadHas(dbCall[1],'remote',true),'create passes the remote flag');
   const list=await browser.request('/api/databases');
   assert.equal(list.status,200);
-  assert.ok(list.data.webtools&&list.data.webtools.phpmyadmin,'web tools probe surfaces phpMyAdmin');
+  assert.ok(list.data.webtools&&list.data.webtools.phpmyadmin,'web tools probe surfaces phpMyAdmin: '+JSON.stringify(list.data.webtools));
   assert.ok(!list.data.webtools.pgadmin,'absent tools stay hidden');
   const mail=await browser.request('/api/mail/domains','POST',{domain:'respond.example.org',mxReviewed:true});
   assert.equal(mail.status,201,'mail domain created: '+JSON.stringify(mail.data));
@@ -278,6 +286,7 @@ test('Run 4 regression: platform rename, database remote flag, web tools probe, 
   const stranger=clientFor(control);
   const unauth=await stranger.request('/api/settings/platform-name','POST',{name:'Nope'});
   assert.equal(unauth.status,401,'rename requires an owner session');
+  probeServer.close();
  }finally{
   control.server.closeAllConnections();
   await control.close();
