@@ -5,6 +5,7 @@
  import {createDemoRuntime} from '$lib/runtime/demo-adapter';
  import '$lib/styles.css';
  import ServerGate from '$lib/live/ServerGate.svelte';
+ import LiveSearch from '$lib/live/Search.svelte';
  import {isServer,type Session,logout} from '$lib/live/client';
  let {children}=$props();
  let authenticated=$state(!isServer);
@@ -14,4 +15,4 @@
  afterNavigate(()=>{queueMicrotask(()=>runtime?.routeChanged());});
  beforeNavigate(navigation=>{const session=runtime?.controller.fileEditor.session;if(session?.dirty){if(!window.confirm('Discard unsaved file changes? Save or download the file first to keep your edits.'))navigation.cancel();else session.dirty=false;}});
 </script>
-<AppShell>{#if authenticated}{@render children()}{:else}<ServerGate ready={liveReady}/>{/if}</AppShell>
+<AppShell>{#if authenticated}{@render children()}{:else}<ServerGate ready={liveReady}/>{/if}{#if authenticated&&isServer}<LiveSearch/>{/if}</AppShell>

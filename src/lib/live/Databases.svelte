@@ -2,14 +2,16 @@
  import {onMount} from 'svelte';
  import {api,serverSession} from './client';
  interface Database{id:number;engine:string;name:string;user:string;createdAt:number;passwordSet:boolean}
- let databases=$state<Database[]>([]),engine=$state('mysql'),name=$state(''),error=$state(''),notice=$state(''),busy=$state(false);
+ interface WebTools{phpmyadmin?:string;adminer?:string;pgadmin?:string}
+ let databases=$state<Database[]>([]),engine=$state('mysql'),name=$state(''),error=$state(''),notice=$state(''),busy=$state(false),remote=$state(false);
+ let webtools=$state<WebTools>({});
  let revealed=$state<{id:number;password:string}|null>(null),tab=$state('list');
  const visible=$derived($serverSession?.authenticated===true&&$serverSession?.ready===true);
- async function load(){try{const list=await api<{databases:Database[]}>('/api/databases');databases=list.databases;error='';}catch(problem){error=(problem as Error).message;}}
+ async function load(){try{const list=await api<{databases:Database[];webtools?:WebTools}>('/api/databases');databases=list.databases;webtools=list.webtools||{};error='';}catch(problem){error=(problem as Error).message;}}
  async function create(){
   busy=true;error='';notice='';
   try{
-   const created=await api<{id:number;password:string}>('/api/databases','POST',{engine,name});
+   const created=await api<{id:number;password:string}>('/api/databases','POST',{engine,name,remote});
    revealed={id:created.id,password:created.password};
    notice=`Database ${name} is ready. The password is shown once — store it now.`;
    name='';await load();
@@ -52,6 +54,7 @@
     <input bind:value={name} placeholder="database name, e.g. shop_db" aria-label="Database name">
     <button class="button primary" disabled={busy||!name} onclick={create}>Create on server</button>
    </p>
+   <p class="mini-note"><label><input type="checkbox" bind:checked={remote}> Allow remote connections (MySQL only — creates the user for any host and listens on all interfaces; use a strong password and close port 3306 when not needed)</label></p>
    {#if revealed}
     <div class="review-box">
      <p><strong>{databases.find(database=>database.id===revealed?.id)?.name||'New database'}</strong></p>
@@ -61,9 +64,16 @@
    {/if}
   {:else}
    <div class="review-box">
-    <p><strong>phpMyAdmin / pgAdmin</strong></p>
-    <p class="mini-note">These browser tools are powerful and must never be public. When you install phpMyAdmin (MySQL) or pgAdmin 4 (PostgreSQL) on the VPS, bind them to 127.0.0.1 and reach them through an SSH tunnel, or expose them only on a protected subdomain served by this dashboard. This tab will list them once detected on the server.</p>
-    <p class="mini-note">Until then, connect directly: <code>mysql -u {databases[0]?.user||'user'} -p {databases[0]?.name||'database'}</code> over SSH.</p>
+    <p><strong>phpMyAdmin / Adminer / pgAdmin</strong></p>
+    {#if webtools.phpmyadmin||webtools.adminer}
+    <p>
+     {#if webtools.phpmyadmin}<a class="button small" href={webtools.phpmyadmin} target="_blank" rel="noopener" aria-label="phpMyAdmin (opens in a new tab)">Open phpMyAdmin (MySQL/MariaDB)</a>{/if}
+     {#if webtools.adminer}<a class="button small" href={webtools.adminer} target="_blank" rel="noopener" aria-label="Adminer (opens in a new tab)">Open Adminer (MySQL and PostgreSQL)</a>{/if}
+    </p>
+    <p class="mini-note">phpMyAdmin and Adminer run on this server at restricted ports. Keep those ports closed to the public when you finish working, and prefer SSH tunnels for daily work.</p>
+    {:else}
+    <p class="mini-note">Install phpMyAdmin or Adminer on the VPS and their links appear here automatically. Until then, connect directly: <code>mysql -u {databases[0]?.user||'user'} -p {databases[0]?.name||'database'}</code> over SSH.</p>
+    {/if}
    </div>
   {/if}
  </div>

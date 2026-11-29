@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {spawn} from 'node:child_process';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream,readdirSync,mkdirSync} from 'node:fs';
 import {resolve,sep,extname,join,basename,dirname} from 'node:path';
 import {isIP} from 'node:net';
@@ -93,6 +94,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  for(const stale of store.db.prepare("SELECT job_id FROM builds WHERE state='queued'").all())registry.finishBuild(stale.job_id,false,'The service restarted before this build ran. Deploy again to retry.');
  function redact(slug,text){let output=String(text);try{for(const item of registry.getEnv(slug))if(item.value&&item.value.length>=4)output=output.split(item.value).join('••••••');}catch{}return output;}
  function originOf(app){return ipOrigin(config.serverIP)+':'+app.port;}
+ function notifications(){try{return JSON.parse(store.one('SELECT notifications FROM settings WHERE id=1').notifications)||{};}catch{return {enabled:false,email:''};}}
  function address(){const value=JSON.parse(store.one('SELECT address FROM settings WHERE id=1').address);return value.mode?value:dashboardAddress({mode:'ip'},config.serverIP);}
  function rawCookie(req){const match=(req.headers.cookie||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith(cookieName+'='));if(match.length!==1)return '';return match[0].slice(cookieName.length+1);}
  function setCookie(res,result){res.setHeader('Set-Cookie',`${cookieName}=${result.raw}; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=${Math.floor(result.ttl/1000)}`);}
@@ -106,14 +108,28 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
   const destination=JSON.parse(raw);
   return workload.call('backup.push',{file,destination,keyB64:store.getSecret('backup.offhost.key')||''});
  }
+ const alertMailStamp=new Map();
+ function queueAlertEmail(rule,severity,message){
+  try{
+   const settings=notifications();
+   if(!settings.enabled||!settings.email)return;
+   const now=Date.now(),last=alertMailStamp.get(rule)||0;
+   if(now-last<60*60*1000)return;
+   alertMailStamp.set(rule,now);
+   const body=['From: '+settings.email,'To: '+settings.email,'Subject: ['+(config.name||'Portside')+'] '+severity+': '+rule,'Content-Type: text/plain; charset=utf-8','',''+message,'','Sent automatically by your server manager. Configure in Settings > Server.'].join('\n');
+   const child=spawn('/usr/sbin/sendmail',['-t'],{stdio:['pipe','ignore','ignore']});
+   child.stdin.on('error',()=>{});
+   child.stdin.end(body);
+  }catch{}
+ }
  async function evaluateAlerts(){
   let agentState=null;
   try{agentState=await agent();}catch{}
   if(agentState){
-   const disk=agentState.diskTotal>0&&Number.isFinite(agentState.diskTotal)?100*(1-agentState.diskAvailable/agentState.diskTotal):null;
-   if(disk!==null&&disk>=90)store.setAlert('disk','warning','Disk usage is '+Math.round(disk)+'% — free space before the next backup or deploy.');
+   const disk=agentState.diskTotal>0&&Number.isFinite(agentState.diskTotal)?100*(1-agentState.diskAvailable/agentState.diskTotal):null;    if(disk!==null&&disk>=90){store.setAlert('disk','warning','Disk usage is '+Math.round(disk)+'% — free space before the next backup or deploy.');queueAlertEmail('disk','warning',store.one('SELECT message FROM alerts WHERE rule=? ORDER BY id DESC LIMIT 1')?.message||'');}
    else store.resolveAlert('disk');
    const failed=(agentState.services||[]).filter(service=>service.state&&!['active','inactive'].includes(service.state));
+   if(failed.length)queueAlertEmail('services','critical',failed.map(service=>service.name+' is '+service.state).join(', ')+' — check Monitoring.');
    if(failed.length)store.setAlert('services','warning','Services not active: '+failed.map(service=>service.name).join(', '));
    else store.resolveAlert('services');
   }
@@ -243,6 +259,10 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(req.method==='POST'&&path==='/api/auth/logout'){const current=requireSession(req,'owner',true);store.run('DELETE FROM sessions WHERE digest=?',digest(current.raw));store.audit('session.revoked');res.setHeader('Set-Cookie',`${cookieName}=; Path=/; Secure; HttpOnly; SameSite=Strict; Max-Age=0`);return send(res,200,{ok:true});}
     if((req.method==='POST'&&path==='/api/setup/address')||(req.method==='PUT'&&path==='/api/settings/dashboard-address')){requireSession(req,'owner',true);const values=await body(req);let requested;try{requested=dashboardAddress(values,config.serverIP);}catch(error){throw fault(400,'invalid_address',error.message);}store.run('UPDATE settings SET address=? WHERE id=1',JSON.stringify(requested));store.audit('dashboard.address_requested');return send(res,200,requested);}
     if(req.method==='GET'&&path==='/api/settings/dashboard-address'){requireSession(req);return send(res,200,address());}
+    if(req.method==='POST'&&path==='/api/settings/platform-name'){requireSession(req,'owner',true);const values=await body(req);const name=String(values.name||'').trim();if(!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name))throw fault(400,'invalid_name','Platform names use 2 to 40 letters, digits, spaces, dots, dashes or underscores.');await workload.call('config.name',{name}).catch(error=>{throw fault(503,'workload_unavailable',error.message);});config.name=name;store.audit('platform.renamed');return send(res,200,{ok:true,name});}
+    if(req.method==='GET'&&path==='/api/settings/platform-name'){requireSession(req);return send(res,200,{name:config.name||'Portside'});}
+    if(req.method==='GET'&&path==='/api/settings/notifications'){requireSession(req);return send(res,200,notifications());}
+    if(req.method==='POST'&&path==='/api/settings/notifications'){requireSession(req,'owner',true);const values=await body(req);const email=String(values.email||'').trim();if(values.enabled&&email&&!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email))throw fault(400,'invalid_email','Enter a valid notification email address.');const next={enabled:values.enabled===true&&!!email,email};store.run('UPDATE settings SET notifications=? WHERE id=1',JSON.stringify(next));store.audit('notifications.updated');return send(res,200,next);}
     if(req.method==='POST'&&path==='/api/setup/finish'){requireSession(req,'owner',true);store.run('UPDATE settings SET ready=1 WHERE id=1');store.audit('setup.completed');return send(res,200,{state:'ready',next:'/overview'});}
     if(req.method==='GET'&&path==='/api/settings/security'){requireSession(req);return send(res,200,security.status());}
     if(req.method==='POST'&&path==='/api/auth/mfa'){const current=requireSession(req,'preauth',true);if(!store.throttle('mfa:'+digest(current.raw),5)||!store.throttle('mfa-owner',20))throw fault(429,'rate_limited','Wait before trying another code.');const values=await body(req),result=security.finishLogin(current.raw,values.code);if(!result)throw fault(400,'invalid_code','Use a fresh authenticator code or an unused recovery code.');setCookie(res,result);return send(res,200,{csrfToken:result.csrfToken,next:store.one('SELECT ready FROM settings WHERE id=1').ready?'overview':'address'});}
@@ -417,14 +437,20 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const values=req.method==='GET'?Object.fromEntries(url.searchParams):req.method==='DELETE'?{}:await body(req);
      if(req.method==='GET'){
       const rows=store.db.prepare('SELECT id,engine,name,user,created_at AS createdAt FROM databases ORDER BY id DESC').all();
-      return send(res,200,{databases:rows.map(row=>({...row,passwordSet:Boolean(store.getSecret('database.'+row.id))}))});
+      const tools=await workload.call('databases',{action:'webtools'}).catch(()=>({phpmyadmin:false,adminer:false,pgadmin:false}));
+      const webtools={};
+      if(tools.phpmyadmin)webtools.phpmyadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/';
+      if(tools.adminer)webtools.adminer='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/adminer/';
+      if(tools.pgadmin)webtools.pgadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8405/';
+      return send(res,200,{databases:rows.map(row=>({...row,passwordSet:Boolean(store.getSecret('database.'+row.id))})),webtools});
      }
      if(req.method==='POST'){
       const engine=String(values.engine||'');
       const name=String(values.name||'').toLowerCase();
       const user='u'+name.slice(0,57)+'_'+randomBytes(2).toString('hex');
       const password=randomBytes(18).toString('base64url');
-      const result=await workload.call('databases',{engine,name,user,password,action:'create'}).catch(error=>{throw fault(400,'database_failed',error.message);});
+      const result=await workload.call('databases',{engine,name,user,password,action:'create',remote:values.remote===true}).catch(error=>{throw fault(400,'database_failed',error.message);});
+      const remote=values.remote===true&&engine==='mysql';
       const info=store.run('INSERT INTO databases(engine,name,user,created_at) VALUES(?,?,?,?)',engine,name,user,Date.now());
       store.setSecret('database.'+info.lastInsertRowid,password);
       store.audit('database.create');
@@ -949,6 +975,20 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      if(req.method==='DELETE'&&/^\/api\/mail\/forwarders\/\d+$/.test(path)){
       store.run('DELETE FROM mail_forwarders WHERE id=?',mailId);
       return send(res,200,{ok:true});
+     }
+     if(req.method==='GET'&&/^\/api\/mail\/mailboxes\/\d+\/autorespond$/.test(path)){
+      const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(path.split('/')[4]);
+      if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');
+      const state=await workload.call('mail',{action:'autorespond.read',domain:mailbox.domain,local:mailbox.local}).catch(()=>({enabled:false,message:''}));
+      return send(res,200,{enabled:!!state.enabled,message:state.message||''});
+     }
+     if(req.method==='POST'&&/^\/api\/mail\/mailboxes\/\d+\/autorespond$/.test(path)){
+      requireSession(req,'owner',true);
+      const mailbox=store.db.prepare('SELECT m.*,d.domain FROM mailboxes m JOIN mail_domains d ON d.id=m.domain_id WHERE m.id=?').get(path.split('/')[4]);
+      if(!mailbox)throw fault(404,'unknown_mailbox','Unknown mailbox.');
+      const result=await workload.call('mail',{action:'autorespond',domain:mailbox.domain,local:mailbox.local,enable:values.enable!==false,subject:String(values.subject||'Out of office'),message:String(values.message||'')}).catch(error=>{throw fault(400,'autorespond_failed',error.message);});
+      store.audit('mail.autorespond_changed');
+      return send(res,200,{ok:true,enabled:!!result.enabled});
      }
      if(req.method==='DELETE'&&/^\/api\/mail\/domains\/\d+$/.test(path)){
       const domainRow=store.db.prepare('SELECT * FROM mail_domains WHERE id=?').get(mailId);

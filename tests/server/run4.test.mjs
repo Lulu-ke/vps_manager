@@ -219,3 +219,68 @@ test('Run 4: backup volumes, retention, off-host, alerts, history, sessions, aud
   rmSync(directory,{recursive:true,force:true});
  }
 });
+
+function payloadHas(json,key,expected){const value=JSON.parse(json);return value[key]===expected;}
+
+test('Run 4 regression: platform rename, database remote flag, web tools probe, mailbox autorespond',async()=>{
+ const directory=mkdtempSync(join(work,'r4feat-')),dataDir=join(directory,'data');
+ mkdirSync(join(directory,'build'));writeFileSync(join(directory,'build/index.html'),'<html>Console</html>');
+ const calls=[];
+ const workload={call:async(operation,payload)=>{calls.push([operation,JSON.stringify(payload)]);
+  if(operation==='config.name')return {ok:true,name:payload.name};
+  if(operation==='databases'){
+   if(payload.action==='webtools')return {ok:true,phpmyadmin:true,adminer:true,pgadmin:false};
+   if(payload.action==='create')return {ok:true,engine:payload.engine,database:payload.name,user:payload.user};
+   return {ok:true};
+  }
+  if(operation==='mail'){
+   if(payload.action==='dkim.generate')return {ok:true,selector:payload.selector||'default',txtRecord:'v=DKIM1; p=audit-test-key'};
+   if(payload.action==='autorespond.read')return {ok:true,enabled:false,message:''};
+   if(payload.action==='autorespond')return {ok:true,enabled:payload.enable!==false,subject:payload.subject};
+  }
+  return {ok:true};
+ }};
+ const store=openStore(join(dataDir));
+ const control=createControl({serverIP:'95.211.164.33',dataDirectory:dataDir,staticDirectory:join(directory,'build'),workload:{call:(operation,payload)=>workload.call(operation,payload)}},{store,agent:async()=>({cpuUsagePercent:12,memoryUsagePercent:40,diskTotal:80*1024**3,diskAvailable:6*1024**3,load:[0.4,0.3,0.2],services:[]})});
+ await new Promise(r=>control.server.listen(0,'127.0.0.1',r));
+ try{
+  const browser=clientFor(control);
+  await browser.request('/api/setup/claim','POST',{token:store.issueClaim()});
+  await browser.request('/api/setup/owner','POST',{name:'Feature owner',email:'feature-owner@example.org',password:'Feature-owner-secret-1!'});
+  await browser.request('/api/setup/finish','POST',{});
+  const renamed=await browser.request('/api/settings/platform-name','POST',{name:'Testside HQ'});
+  assert.equal(renamed.status,200);
+  assert.equal(renamed.data.name,'Testside HQ');
+  const session=await browser.request('/api/auth/session');
+  assert.equal(session.data.name,'Testside HQ','session carries the new platform name');
+  const bad=await browser.request('/api/settings/platform-name','POST',{name:'x'});
+  assert.equal(bad.status,400,'one-character names are rejected');
+  await browser.request('/api/settings/platform-name','POST',{name:'Portside'});
+  const created=await browser.request('/api/databases','POST',{engine:'mysql',name:'remote_db',remote:true});
+  assert.equal(created.status,201);
+  const dbCall=calls.find(([operation,payload])=>operation==='databases'&&payload.includes('"action":"create"'));
+  assert.ok(dbCall&&payloadHas(dbCall[1],'remote',true),'create passes the remote flag');
+  const list=await browser.request('/api/databases');
+  assert.equal(list.status,200);
+  assert.ok(list.data.webtools&&list.data.webtools.phpmyadmin,'web tools probe surfaces phpMyAdmin');
+  assert.ok(!list.data.webtools.pgadmin,'absent tools stay hidden');
+  const mail=await browser.request('/api/mail/domains','POST',{domain:'respond.example.org',mxReviewed:true});
+  assert.equal(mail.status,201,'mail domain created: '+JSON.stringify(mail.data));
+  const box=await browser.request('/api/mail/domains/'+mail.data.id+'/mailboxes','POST',{local:'away',quotaMB:32,password:'Away-mailbox-secret-1!'});
+  assert.equal(box.status,201,'mailbox created: '+JSON.stringify(box.data));
+  const saved=await browser.request('/api/mail/mailboxes/'+box.data.id+'/autorespond','POST',{enable:true,subject:'Away',message:'Back on Monday; quotes "must" survive'});
+  assert.equal(saved.status,200,'autorespond saved: '+JSON.stringify(saved.data));
+  assert.equal(saved.data.enabled,true);
+  const state=await browser.request('/api/mail/mailboxes/'+box.data.id+'/autorespond');
+  assert.equal(state.status,200);
+  const arCall=calls.find(([operation,payload])=>operation==='mail'&&payload.includes('"action":"autorespond"'));
+  assert.ok(arCall&&payloadHas(arCall[1],'local','away'),'autorespond reaches the workload with the mailbox');
+  const stranger=clientFor(control);
+  const unauth=await stranger.request('/api/settings/platform-name','POST',{name:'Nope'});
+  assert.equal(unauth.status,401,'rename requires an owner session');
+ }finally{
+  control.server.closeAllConnections();
+  await control.close();
+  rmSync(directory,{recursive:true,force:true});
+ }
+});

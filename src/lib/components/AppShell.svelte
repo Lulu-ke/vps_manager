@@ -27,6 +27,7 @@ let {children}:{children:Snippet}=$props();
       <a href="#/monitoring" class="nav-item" data-page="monitoring" title="Monitoring" aria-label="Monitoring"><span data-icon="activity"></span><span class="nav-item-label">Monitoring</span></a>
       <a href="#/activity" class="nav-item" data-page="activity" title="Activity" aria-label="Activity"><span data-icon="clock"></span><span class="nav-item-label">Activity</span></a>
       <a href="#/access" class="nav-item" data-page="access" title="Access" aria-label="Access"><span data-icon="key"></span><span class="nav-item-label">Access</span></a>
+      <a href="#/docs" class="nav-item" data-page="docs" title="Documentation" aria-label="Documentation"><span data-icon="file"></span><span class="nav-item-label">Documentation</span></a>
     </nav>
     </div>
     <div class="sidebar-bottom">

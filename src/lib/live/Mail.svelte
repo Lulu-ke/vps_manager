@@ -9,12 +9,30 @@
  let domain=$state(''),mxReviewed=$state(false),localName=$state(''),quotaMb=$state(256),mailboxPassword=$state('');
  let fwDomain=$state(0),fwSource=$state(''),fwDestination=$state('');
  let error=$state(''),notice=$state(''),busy=$state(false);
+ let arBox=$state<Mailbox|null>(null),arEnabled=$state(false),arSubject=$state('Out of office'),arMessage=$state(''),arBusy=$state(false);
  const visible=$derived($serverSession?.authenticated===true&&$serverSession?.ready===true);
  async function load(){
   try{
    const list=await api<{domains:MailDomain[];mailboxes:Mailbox[];forwarders:Forwarder[];queue:string[];dns:{domainId:number;records:Record[]}}>('/api/mail');
    domains=list.domains;mailboxes=list.mailboxes;forwarders=list.forwarders;dns=list.dns as unknown as {domainId:number;records:Record[]}[];queue=list.queue;error='';
   }catch(problem){error=(problem as Error).message;}
+ }
+ async function openAutorespond(box:Mailbox){
+  arBox=box;arBusy=true;error='';
+  try{
+   const state=await api<{enabled:boolean;message:string}>('/api/mail/mailboxes/'+box.id+'/autorespond');
+   arEnabled=state.enabled;arMessage=state.message||'';arSubject='Out of office';
+  }catch(problem){error=(problem as Error).message;}
+  finally{arBusy=false;}
+ }
+ async function saveAutorespond(){
+  if(!arBox)return;arBusy=true;error='';
+  try{
+   await api('/api/mail/mailboxes/'+arBox.id+'/autorespond','POST',{enable:arEnabled,subject:arSubject,message:arMessage});
+   notice=arEnabled?`Autoresponder saved for ${arBox.local}@${arBox.domain}.`:'Autoresponder disabled.';
+   arBox=null;
+  }catch(problem){error=(problem as Error).message;}
+  finally{arBusy=false;}
  }
  async function enableDomain(){
   busy=true;error='';notice='';
@@ -54,7 +72,18 @@
  <div class="settings-section">
   <div class="section-heading"><div><h2>Mail for your domains</h2><p class="settings-supporting-copy">Self-hosted mail is optional and demand real DNS at your provider. This dashboard never edits your DNS: the records below are instructions, and enabling mail for a domain requires you to confirm you reviewed the existing MX records first.</p></div></div>
   {#if error}<p class="field-error" role="alert">{error}</p>{/if}
-  {#if notice}<div class="info-strip neutral" role="status">{notice}</div>{/if}
+  {#if arBox}
+   <div class="review-box">
+    <p><strong>Autoresponder for {arBox.local}@{arBox.domain}</strong></p>
+    <p><label><input type="checkbox" bind:checked={arEnabled}> Enabled — reply once per sender every day while active</label></p>
+    {#if arEnabled}
+    <p><input bind:value={arSubject} placeholder="Subject, e.g. Out of office" aria-label="Autoresponder subject"></p>
+    <p><textarea bind:value={arMessage} rows="4" placeholder="Message sent to anyone who emails this mailbox" aria-label="Autoresponder message"></textarea></p>
+    {/if}
+    <p><button class="button primary" disabled={arBusy} onclick={saveAutorespond}>{arBusy?'Saving…':'Save autoresponder'}</button> <button class="button small" onclick={()=>arBox=null}>Cancel</button></p>
+   </div>
+   {/if}
+   {#if notice}<div class="info-strip neutral" role="status">{notice}</div>{/if}
   <p>
    <input bind:value={domain} placeholder="example-ltd.net" aria-label="Mail domain">
    <label class="mini-note"><input type="checkbox" bind:value={mxReviewed}> I reviewed the existing MX records with my DNS provider</label>
@@ -83,7 +112,7 @@
    <p><strong class="mini-note">Mailboxes</strong></p>
    <div class="review-box">
     {#each mailboxes as box}
-     <p><strong>{box.local}@{box.domain}</strong> <span class="mini-note">quota {box.quotaMb} MB · {new Date(box.createdAt).toLocaleString()}</span> <button class="button small" onclick={()=>drop('mailboxes',box,box.local+'@'+box.domain)}>Delete</button></p>
+     <p><strong>{box.local}@{box.domain}</strong> <span class="mini-note">quota {box.quotaMb} MB · {new Date(box.createdAt).toLocaleString()}</span> <button class="button small" onclick={()=>openAutorespond(box)}>Autoresponder</button> <button class="button small" onclick={()=>drop('mailboxes',box,box.local+'@'+box.domain)}>Delete</button></p>
     {/each}
    </div>
    <p>

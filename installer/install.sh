@@ -250,7 +250,7 @@ printf '\nInstalled %s. Monitoring and Security are connected; process/database/
 # send functionality as unconfigured.
 if [[ "${MAIL_BUNDLE:-0}" == "1" ]]; then
  export DEBIAN_FRONTEND=noninteractive
- apt-get -y install postfix dovecot-imapd >/tmp/vps-manager-mail-apt.log 2>&1 || { tail -5 /tmp/vps-manager-mail-apt.log >&2; }
+ apt-get -y install postfix dovecot-imapd dovecot-sieve >/tmp/vps-manager-mail-apt.log 2>&1 || { tail -5 /tmp/vps-manager-mail-apt.log >&2; }
  install -d -m 0750 -o vmail -g vmail /var/vmail 2>/dev/null || { useradd --system --uid 5000 --user-group --home-dir /var/vmail --shell /usr/sbin/nologin vmail || true; install -d -m 0750 -o vmail -g vmail /var/vmail; }
  cat > /etc/vps-manager/mail.env <<MILENV
 # SMTP submission used by the dashboard webmail (postfix on localhost).
@@ -266,6 +266,11 @@ MILENV
  postconf -e "virtual_gid_maps=static:5000" 2>/dev/null || true
  postconf -e "mynetworks=127.0.0.0/8 [::1]/128" 2>/dev/null || true
  postconf -e "home_mailbox=" 2>/dev/null || true
+ postconf -e "virtual_transport=dovecot" 2>/dev/null || true
+ grep -q "^dovecot" /etc/postfix/master.cf 2>/dev/null || cat >> /etc/postfix/master.cf <<'MCF'
+dovecot   unix  -       n       n       -       -       pipe
+  flags=DRhu user=vmail:vmail argv=/usr/lib/dovecot/dovecot-lda -f ${sender} -d ${recipient}
+MCF
  touch /etc/vps-manager/mail-domains /etc/vps-manager/mail-maps
  postmap /etc/vps-manager/mail-maps 2>/dev/null || true
  cat > /etc/dovecot/conf.d/99-vps-manager.conf <<DOVECONF
@@ -274,6 +279,9 @@ userdb { driver = static args = uid=vmail gid=vmail home=/var/vmail/%d/%n }
 mail_location = maildir:/var/vmail/%d/%n
 first_valid_uid = 5000
 last_valid_uid = 5000
+protocol lda { mail_plugins = sieve }
+protocol lmtp { mail_plugins = sieve }
+plugin { sieve = file:/var/vmail/%d/%n/sieve;active=/var/vmail/%d/%n/.dovecot.sieve }
 DOVECONF
  touch /etc/dovecot/vmail.passwd
  chmod 0600 /etc/dovecot/vmail.passwd

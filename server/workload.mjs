@@ -139,6 +139,10 @@ function healthCheck(port,path){
  * and bounded logs. Application code never executes in the control process;
  * application processes run as dedicated non-root system users.
  */
+function sieveMessage(text){
+ const m=text.match(/vacation[^;]*:subject\s+"[^"]*"\s+"((?:[^"\\]|\\.)*)"/);
+ return m?m[1].replace(/\\"/g,'"').replace(/\\\\/g,'\\'):'';
+}
 export function createWorkload(key,host={}){const {now=Date.now,random=id=>randomBytes(id),exec=runStep,unitWriter=writeUnit,nginxSync=syncNginx,health=healthCheck,users=ensureUser,ctl=systemctl,workRoot='/var/lib/vps-manager-work',startProcess,githubFetch}=host;
  const root=resolve(workRoot);
  const binaries={mysql:host?.mysqlBin||'/usr/bin/mysql',psql:host?.psqlBin||'/usr/bin/psql',certbot:host?.certbotBin||'/usr/bin/certbot',...(host?.binaries||{})};
@@ -338,6 +342,20 @@ const operations={
    catch(error){if(process.getuid?.()===0)throw error;}
    return {ok:true,path:target};
   },
+  async 'config.name'(values){
+   const name=String(values.name||'').trim();
+   if(!/^[A-Za-z0-9][A-Za-z0-9 ._-]{1,39}$/.test(name))throw new Error('Platform names use 2 to 40 letters, digits, spaces, dots, dashes or underscores.');
+   const path=process.env.VPS_MANAGER_CONFIG||'/etc/vps-manager/config.json';
+   const current=JSON.parse(readFileSync(path,'utf8'));
+   current.name=name;
+   const staged=path+'.new';
+   writeFileSync(staged,JSON.stringify(current,null,2)+'\n',{mode:0o640});
+   const st=statSync(path);
+   try{chownSync(staged,st.uid,st.gid);}catch{}
+   chmodSync(staged,st.mode&0o777);
+   renameSync(staged,path);
+   return {ok:true,name};
+  },
   async 'databases'(values){
    const engine=values.engine;
    if(engine!=='mysql'&&engine!=='postgresql')throw new Error('Only MySQL/MariaDB and PostgreSQL are supported.');
@@ -357,19 +375,27 @@ const operations={
     return {ok:true,engine,databases:out,users};
    }
    if(action==='create'){
-    if(engine==='mysql'){run('CREATE DATABASE IF NOT EXISTS `'+name.replace(/`/g,'')+'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');run("CREATE USER IF NOT EXISTS '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");run("GRANT ALL PRIVILEGES ON `"+name.replace(/`/g,'')+"`.* TO '"+user.replace(/'/g,'')+"'@'localhost'");run('FLUSH PRIVILEGES');}
+    const remote=values.remote===true;
+    if(engine==='mysql'){run('CREATE DATABASE IF NOT EXISTS `'+name.replace(/`/g,'')+'` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci');run("CREATE USER IF NOT EXISTS '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");run("GRANT ALL PRIVILEGES ON `"+name.replace(/`/g,'')+"`.* TO '"+user.replace(/'/g,'')+"'@'localhost'");
+     if(remote){const cnf='/etc/mysql/mariadb.conf.d/50-server.cnf';try{let cnfText=readFileSync(cnf,'utf8');if(!/bind-address\s*=\s*0\.0\.0\.0/.test(cnfText)){cnfText=cnfText.replace(/bind-address\s*=\s*127\.0\.0\.1/,'bind-address = 0.0.0.0');writeFileSync(cnf,cnfText);spawnSync('systemctl',['restart','mariadb'],{timeout:60_000});}}catch{}
+      run("CREATE USER IF NOT EXISTS '"+user.replace(/'/g,'')+"'@'%' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");run("GRANT ALL PRIVILEGES ON `"+name.replace(/`/g,'')+"`.* TO '"+user.replace(/'/g,'')+"'@'%'");}
+     run('FLUSH PRIVILEGES');}
     else{const pq=x=>x.replace(/"/g,'');const ph=x=>x.replace(/['\\]/g,'\\$&');run('CREATE DATABASE "'+pq(name)+'"');run("CREATE USER \""+pq(user)+"\" WITH PASSWORD '"+ph(password)+"'");run('GRANT ALL PRIVILEGES ON DATABASE "'+pq(name)+'" TO "'+pq(user)+'"');}
     return {ok:true,engine,database:name,user};
    }
    if(action==='delete'){
-    if(engine==='mysql'){run('DROP DATABASE IF EXISTS `'+name.replace(/`/g,'')+'`');run("DROP USER IF EXISTS '"+user.replace(/'/g,'')+"'@'localhost'");}
+    if(engine==='mysql'){run('DROP DATABASE IF EXISTS `'+name.replace(/`/g,'')+'`');run("DROP USER IF EXISTS '"+user.replace(/'/g,'')+"'@'localhost'");run("DROP USER IF EXISTS '"+user.replace(/'/g,'')+"'@'%'");}
     else{run('DROP DATABASE IF EXISTS "'+name.replace(/"/g,'')+'"');run('DROP USER IF EXISTS "'+user.replace(/"/g,'')+'"');}
     return {ok:true};
    }
    if(action==='password'){
-    if(engine==='mysql')run("ALTER USER '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");
+    if(engine==='mysql'){run("ALTER USER '"+user.replace(/'/g,'')+"'@'localhost' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");run("ALTER USER '"+user.replace(/'/g,'')+"'@'%' IDENTIFIED BY '"+password.replace(/['\\]/g,'\\$&')+"'");}
     else{const pq=x=>x.replace(/"/g,'');const ph=x=>x.replace(/['\\]/g,'\\$&');run("ALTER USER \""+pq(user)+"\" WITH PASSWORD '"+ph(password)+"'");}
     return {ok:true};
+   }
+   if(action==='webtools'){
+    const listening=port=>{const result=spawnSync('/bin/sh',['-c','ss -ltn 2>/dev/null | grep -q ":'+port+' " && echo yes'],{encoding:'utf8',timeout:5_000});return result.stdout.trim()==='yes';};
+    return {ok:true,phpmyadmin:listening(8406),adminer:listening(8406),pgadmin:listening(8405)};
    }
    throw new Error('Unknown database operation.');
   },
@@ -597,6 +623,31 @@ const operations={
    const result=spawnSync('/bin/sh',['-c',command],{cwd:appDir||root,env,encoding:'utf8',timeout:Math.min(Number(values.timeout)||60,600)*1000,maxBuffer:1024*1024});
    const status=result.status===0?'ok':(result.error&&result.error.code==='ETIMEDOUT'?'timeout':'failed');
    return {ok:status==='ok',status,exitCode:result.status,stdout:(result.stdout||'').slice(0,10_000),stderr:(result.stderr||result.error?.message||'').slice(0,4000)};
+  },
+  async 'mail'(values){
+   if(values.action==='autorespond.read'||values.action==='autorespond'){
+    const vroot=resolve(host?.vmailRoot||'/var/vmail');
+    const domain=String(values.domain||'').toLowerCase().replace(/[^a-z0-9.-]/g,'');
+    const local=String(values.local||'').toLowerCase().replace(/[^a-z0-9._-]/g,'');
+    const boxRoot=join(vroot,domain,local);
+    if(!boxRoot.startsWith(vroot+sep))throw new Error('Invalid mailbox.');
+    const target=join(boxRoot,'.dovecot.sieve');
+    if(values.action==='autorespond.read'){
+     let enabled=false,message='';
+     try{const text=readFileSync(target,'utf8');enabled=true;message=sieveMessage(text);}catch{}
+     return {ok:true,enabled,message};
+    }
+    if(values.enable===false){try{unlinkSync(target);}catch{}return {ok:true,enabled:false};}
+    const subject=String(values.subject||'Out of office').replace(/["\\\n\r]/g,' ').slice(0,120);
+    const text=String(values.message||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n]+/g,' ').slice(0,2000);
+    const script='require ["vacation"];\n# Managed by vps-manager\nvacation :days 1 :subject "'+subject+'" "'+text+'";\n';
+    mkdirSync(boxRoot,{recursive:true});
+    writeFileSync(target,script,{mode:0o600});
+    const check=spawnSync('sievec',[target],{timeout:15_000});
+    if(check.status!==0){try{unlinkSync(target);}catch{}throw new Error('The autoresponder script did not compile.');}
+    spawnSync('chown',['-R','vmail:vmail',boxRoot],{timeout:10_000});
+    return {ok:true,enabled:true,subject};
+   }
   },
   async 'mail'(values){
    const vmailRoot=host?.vmailRoot||'/var/vmail';
