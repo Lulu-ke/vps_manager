@@ -549,29 +549,25 @@ const operations={
    throw new Error('Unknown file operation.');
   },
   async 'storage'(values){
-   if(values.action==='write'){
-    const storeRoot=resolve(host?.storageRoot||'/srv/vps-manager-storage');
-    const target=resolve(storeRoot,String(values.path||''));
-    if(!target.startsWith(storeRoot+sep))throw new Error('Invalid storage path.');
-    mkdirSync(dirname(target),{recursive:true,mode:0o770});
-    writeFileSync(target,Buffer.from(String(values.content||''),'base64'),{mode:0o640});
-    try{
-     const passwd=readFileSync('/etc/passwd','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
-     const groupText=readFileSync('/etc/group','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
-     const uid=passwd?Number(passwd.split(':')[2]):NaN;
-     const gid=groupText?Number(groupText.split(':')[2]):NaN;
-     if(Number.isFinite(uid)&&Number.isFinite(gid)){chownSync(target,uid,gid);chmodSync(target,0o640);}
-    }catch{}
-    spawnSync('chgrp',['vpsmanager',dirname(target)],{timeout:10_000});
-    return {ok:true,path:String(values.path),size:statSync(target).size};
-   }
-  },
-  async 'storage'(values){
    const storeRoot=host?.storageRoot||'/srv/vps-manager-storage';
    if(!existsSync(storeRoot))mkdirSync(storeRoot,{recursive:true,mode:0o750});
    const target=resolve(storeRoot,String(values.path||'.'));
    if(target!==storeRoot&&!target.startsWith(storeRoot+sep))throw new Error('Path escapes the storage root.');
    const action=values.action;
+   if(action==='write'){
+    const objectTarget=resolve(storeRoot,String(values.path||''));
+    if(!objectTarget.startsWith(storeRoot+sep))throw new Error('Invalid storage path.');
+    mkdirSync(dirname(objectTarget),{recursive:true,mode:0o2770});
+    writeFileSync(objectTarget,Buffer.from(String(values.content||''),'base64'),{mode:0o640});
+    try{
+     const passwd=readFileSync('/etc/passwd','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
+     const groupText=readFileSync('/etc/group','utf8').split('\n').find(line=>line.startsWith('vpsmanager:'));
+     const uid=passwd?Number(passwd.split(':')[2]):NaN;
+     const gid=groupText?Number(groupText.split(':')[2]):NaN;
+     if(Number.isFinite(uid)&&Number.isFinite(gid)){chownSync(objectTarget,uid,gid);chmodSync(objectTarget,0o640);}
+    }catch{}
+    return {ok:true,path:String(values.path),size:statSync(objectTarget).size};
+   }
    if(action==='usage'){
     const result=spawnSync('du',['-sb',storeRoot],{encoding:'utf8',timeout:60_000});
     const bytes=result.status===0?Number(result.stdout.split('\t')[0])||0:0;
@@ -668,13 +664,13 @@ const operations={
     const target=join(boxRoot,'.dovecot.sieve');
     if(values.action==='autorespond.read'){
      let enabled=false,message='';
-     try{const text=readFileSync(target,'utf8');enabled=true;message=sieveMessage(text);}catch{}
+     try{const sieveText=readFileSync(target,'utf8');enabled=true;message=sieveMessage(sieveText);}catch{}
      return {ok:true,enabled,message};
     }
     if(values.enable===false){try{unlinkSync(target);}catch{}return {ok:true,enabled:false};}
     const subject=String(values.subject||'Out of office').replace(/["\\\n\r]/g,' ').slice(0,120);
-    const text=String(values.message||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n]+/g,' ').slice(0,2000);
-    const script='require ["vacation"];\n# Managed by vps-manager\nvacation :days 1 :subject "'+subject+'" "'+text+'";\n';
+    const body=String(values.message||'').replace(/\\/g,'\\\\').replace(/"/g,'\\"').replace(/[\r\n]+/g,' ').slice(0,2000);
+    const script='require ["vacation"];\n# Managed by vps-manager\nvacation :days 1 :subject "'+subject+'" "'+body+'";\n';
     mkdirSync(boxRoot,{recursive:true});
     writeFileSync(target,script,{mode:0o600});
     const check=spawnSync('sievec',[target],{timeout:15_000});
@@ -682,8 +678,6 @@ const operations={
     spawnSync('chown',['-R','vmail:vmail',boxRoot],{timeout:10_000});
     return {ok:true,enabled:true,subject};
    }
-  },
-  async 'mail'(values){
    const vmailRoot=host?.vmailRoot||'/var/vmail';
    const mailRoot=resolve(vmailRoot);
    const dkimRoot=host?.dkimRoot||'/etc/vps-manager/dkim';
