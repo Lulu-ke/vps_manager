@@ -5,9 +5,9 @@ umask 077
 for command in curl sha256sum python3 bash; do command -v "$command" >/dev/null || { echo "Required command: $command" >&2; exit 1; }; done
 work_dir="$(mktemp -d)"
 trap 'rm -rf -- "$work_dir"' EXIT
-archive='vps-manager-0.1.0-alpha.38.tar.gz'
-expected_sha='78c5b4043da69bd79cf759397f83ee1dc18017ddb297a778de9fc21ea18cebae'
-curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location "https://github.com/Lulu-ke/vps_manager/releases/download/v0.1.0-alpha.38/$archive" -o "$work_dir/$archive"
+archive='vps-manager-0.1.0-alpha.39.tar.gz'
+expected_sha='625f65184001cff930bae7ae204eb02980582bbf8ce02ecc0492a2bc5b1670fe'
+curl --proto '=https' --tlsv1.2 --fail --silent --show-error --location "https://github.com/Lulu-ke/vps_manager/releases/download/v0.1.0-alpha.39/$archive" -o "$work_dir/$archive"
 printf '%s  %s\n' "$expected_sha" "$work_dir/$archive" | sha256sum -c -
 python3 - "$work_dir/$archive" "$work_dir/unpacked" <<'PYEXTRACT'
 import pathlib,tarfile,sys
