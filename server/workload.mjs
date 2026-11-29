@@ -380,6 +380,7 @@ const operations={
    }
    try{writeFileSync(logPath,log);}catch{}
    let probe={healthy:false,status:0};
+   try{spawnSync('chown',['-R',appUser(values.slug)+':'+appUser(values.slug),resolve(root,values.slug)],{timeout:120_000});}catch{}
    if(plan.kind==='static'){probe={healthy:true,status:200};}
    else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
    if(!probe.healthy){
@@ -399,6 +400,7 @@ const operations={
    const result=await build(values);
    if(!result.ok)return {ok:false,error:result.error};
    let probe={healthy:false,status:0};
+   try{spawnSync('chown',['-R',appUser(values.slug)+':'+appUser(values.slug),resolve(root,values.slug)],{timeout:120_000});}catch{}
    if(values.recipe==='static'){probe={healthy:true,status:200};}
    else{launch(values.slug,{cwd:result.release,port:values.port,execStart:values.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',host?.healthTimeout);}
    if(!probe.healthy){
