@@ -63,7 +63,7 @@ export function planRecipe({framework,layout,packageJson,startCmd,buildCmd,healt
   else steps.push({command:'npm',args:['install','--no-audit','--no-fund']});
   if(chosen==='next'||scripts.build)steps.push({command:'npm',args:['run','build']});
   if(typeof startCmd==='string'&&startCmd.length>0&&startCmd.length<500)execStart='/bin/sh -lc '+JSON.stringify(startCmd);
-  else if(scripts.start)execStart='/usr/bin/npm start';
+  else if(scripts.start)execStart='npm start';
   else if(packageJson.main&&/^[\w./-]+$/.test(packageJson.main))execStart='/opt/vps-manager/node/bin/node '+packageJson.main;
   else throw new Error('Define a start command or a "start" script in package.json.');
  }

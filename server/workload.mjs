@@ -47,7 +47,8 @@ WorkingDirectory=${unit.cwd}
 EnvironmentFile=-${work}/env
 Environment=PORT=${unit.port}
 Environment=HOME=${work}
-ExecStart=${unit.execStart}
+Environment=PATH=/opt/vps-manager/node/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=${unit.execStart.replace(/^npm /,'/opt/vps-manager/node/bin/npm ').replace(/^node /,'/opt/vps-manager/node/bin/node ')}
 Restart=on-failure
 RestartSec=2
 TimeoutStartSec=90
