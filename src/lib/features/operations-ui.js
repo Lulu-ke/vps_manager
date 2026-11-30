@@ -724,13 +724,40 @@ function create(options) {
     try {
       if (form.dataset.opsForm.startsWith('installation-')) return await installation.submit(form, values);
       switch (form.dataset.opsForm) {
-        case 'job':
+        case 'job': {
+          const created = !form.dataset.id;
           model.saveJob(state(), values, form.dataset.id);
+          const liveServer = consoleBindings.ServerSync?.live?.();
+          if (liveServer) {
+            const job = created
+              ? state().jobs[state().jobs.length - 1]
+              : state().jobs.find(item => item.id === form.dataset.id);
+            const cfg = model.schedule(values);
+            const payload = {
+              name: String(values.name || '').trim(),
+              command: String(values.command || '').trim(),
+              schedule: cfg.schedule,
+              timezone: cfg.timezone || 'UTC'
+            };
+            if (created) {
+              const slug = consoleBindings.ServerSync.slugForApp(job?.app || values.app);
+              const result = await consoleBindings.ServerSync.jobs.create({ ...payload, ...(slug ? { appSlug: slug } : {}) });
+              if (job) {
+                job.serverId = result.id;
+                job.timezone = payload.timezone;
+              }
+              await consoleBindings.ServerSync.pull(state());
+            } else if (job?.serverId !== undefined) {
+              await consoleBindings.ServerSync.jobs.update(job.serverId, payload);
+              await consoleBindings.ServerSync.pull(state());
+            }
+          }
           save();
           closeModal();
           render();
-          toast('Schedule saved in this browser.');
+          toast(liveServer ? 'Schedule saved on the server.' : 'Schedule saved in this browser.');
           break;
+        }
         case 'mailbox':
           consoleBindings.PlatformCredentials.validatePassword(values.password);
           model.createMailbox(state(), {
@@ -741,7 +768,7 @@ function create(options) {
           save();
           closeModal();
           render();
-          toast('Demo mailbox created.');
+          toast('Mailbox created.');
           break;
         case 'mailbox-settings':
           {
