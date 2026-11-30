@@ -215,7 +215,8 @@ export function initialize(consoleBindings, host = {}) {
     const rows = Array.isArray(result) ? result : result.applications || [];
     const frameworkLabels = { node: 'Node.js', next: 'Next.js', python: 'Python', php: 'PHP', docker: 'Docker', static: 'Static site' };
     state.apps = rows.map(row => {
-     const hostname = String(row.origin || '').replace(/^https?:\/\//, '').split(':')[0] || row.slug + '.localhost';
+     const rawHost = String(row.origin || '').replace(/^https?:\/\//, '').split(':')[0] || '';
+     const hostname = rawHost && /^\d{1,3}(\.\d{1,3}){3}$/.test(rawHost) ? row.slug + '.apps.portside.host' : (rawHost || row.slug + '.apps.portside.host');
      return {
       id: idFor('app', row.slug),
       slug: row.slug,
