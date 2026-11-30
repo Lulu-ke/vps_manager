@@ -109,6 +109,28 @@ function create(options) {
     objectURLs = [];
   }
   const server = options.server;
+  const pkgPrefetched = new Set();
+  async function prefetchProjectMeta() {
+    if (!live || !server?.files?.readFile) return;
+    const st = state(),
+      root = st.fileManager?.root;
+    if (!root) return;
+    let changed = false;
+    for (const entry of st.fileManager.entries || []) {
+      if (entry.kind !== 'folder' || !entry.server || entry.path === root || pkgPrefetched.has(entry.path)) continue;
+      pkgPrefetched.add(entry.path);
+      try {
+        const content = await server.files.readFile('apps', entry.path + '/package.json');
+        if (typeof content === 'string') {
+          entry.textCache = content;
+          changed = true;
+        }
+      } catch {
+        entry.textCache = null;
+      }
+    }
+    if (changed) render();
+  }
   const live = !!server?.live?.();
   function serverBusy(value) {
     onBusy?.(value);
@@ -280,6 +302,7 @@ function create(options) {
     return __view(V328, [ic('shield'), areaTabs(), e(home.root), inside ? '' : 'disabled', ic('arrowLeft'), e(current), ic('pencil'), ic('copy'), state().preferences?.fileTreeCollapsed ? 'tree-collapsed' : '', ui.fileTreeMobileOpen ? 'tree-mobile-open' : '', ui.fileTreeMobileOpen ? __view(V319, []) : '', ic('panelCollapse'), __join([[home.root, home.username], [__concat(home.root, '/.ssh'), '.ssh']].map(([path, label]) => command(label, 'home-folder', 'folder', __template(["data-path=\"", "\" style=\"--depth:", "\""], [e(path), path === home.root ? 0 : 1]), __template(["explorer-tree-item ", ""], [current === path ? 'active' : '']))), ''), ic('lock'), ic('panelExpand'), ic('key'), __join(users.map(user => __view(V320, [user === home.username ? 'selected' : '', e(user)])), ''), __join(entries.map(entry => __view(V327, [entry.kind === 'folder' ? __view(V321, [e(entry.path), ic('folder'), e(entry.name)]) : entry.kind === 'authorized' ? __view(V322, [ic('shield'), e(entry.name)]) : __view(V323, [e(entry.keyId), ic(entry.kind === 'private' ? 'lock' : 'key'), e(entry.name)]), entry.kind === 'folder' ? 'Managed folder' : entry.kind === 'private' ? 'Encrypted private export' : entry.kind === 'public' ? 'Public key' : 'Authorisation plan', entry.mode, entry.kind === 'folder' ? __view(V324, []) : entry.kind === 'authorized' ? __view(V325, [entry.count]) : __view(V326, [e(entry.keyId), e(entry.name), ic('more')])])), ''), entries.length, entries.length === 1 ? 'item' : 'items']);
   }
   function renderFiles() {
+    void prefetchProjectMeta();
     if (location.hash.startsWith('#files/home/')) homeContext();
     if (ui.filesSection === 'home') return renderHome();
     const store = storeFor();
