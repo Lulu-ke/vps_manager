@@ -2272,9 +2272,9 @@ async function runDeployment(existing) {
   try {
     if (settings.source === 'github' && !state.github) throw new Error('Connect demo GitHub in Settings first.');
     if (settings.source === 'folder') {
+      const folderPath = settings.serverPath || (target?.slug ? consoleBindings.PlatformConfig.projectRoot + '/' + target.slug : settings.rootFolder);
       if (serverSync?.live?.()) {
-        const folderPath = settings.serverPath || (target?.slug ? consoleBindings.PlatformConfig.projectRoot + '/' + target.slug : settings.rootFolder),
-          store = state.fileManager;
+        const store = state.fileManager;
         if (folderPath && store && !store.entries.some(item => item.path && item.path.startsWith(folderPath + '/'))) {
           try {
             const fetched = await serverSync.files.listDir('apps', folderPath);
