@@ -2370,7 +2370,13 @@ async function runDeployment(existing) {
   if (serverSync?.live?.()) {
     try {
       let result;
-      if (app.source === 'folder') {
+      if (app.source === 'folder' && target) {
+        result = await serverSync.applications.redeploy({
+          slug: target.slug || target.name,
+          path: settings.serverPath || settings.rootFolder,
+          env: settings.env || []
+        });
+      } else if (app.source === 'folder') {
         result = await serverSync.applications.deployFolder({
           name: settings.name,
           path: settings.serverPath || settings.rootFolder,

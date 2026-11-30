@@ -75,7 +75,29 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  }
  // Build queue: serialized on the host (a 1 vCPU target), durable rows survive restarts.
  const pending=[];let draining=false;
- function enqueueBuildJob(job){pending.push(job);drainQueue();}
+ function collectApplicationFolderFiles(workRoot,folderRelative){
+ const folderPath=resolve(workRoot,String(folderRelative||''));
+ if(folderPath!==workRoot&&!folderPath.startsWith(workRoot+sep))throw fault(400,'invalid_path','Choose a folder inside the application files root.');
+ if(!existsSync(folderPath)||!statSync(folderPath).isDirectory())throw fault(400,'invalid_path','That folder does not exist on the server.');
+ const files=[];let totalSize=0;
+ const walk=(dir,relative)=>{
+  for(const entry of readdirSync(dir,{withFileTypes:true})){
+   if(files.length>=2000)throw fault(400,'too_many_files','The folder contains more than 2,000 files.');
+   if(['node_modules','.git','.cache','.next','dist','.npm'].includes(entry.name))continue;
+   const full=join(dir,entry.name),child=relative?relative+'/'+entry.name:entry.name;
+   if(entry.isDirectory()){walk(full,child);continue;}
+   if(!entry.isFile())continue;
+   const content=readFileSync(full);
+   totalSize+=content.length;
+   if(totalSize>48*1024*1024)throw fault(400,'too_large','The folder exceeds the 48 MB source limit.');
+   files.push({path:child,content:content.toString('base64')});
+  }
+ };
+ walk(folderPath,'');
+ if(!files.length)throw fault(400,'empty_folder','Choose a folder that contains project files.');
+ return files;
+}
+function enqueueBuildJob(job){pending.push(job);drainQueue();}
  async function drainQueue(){
   if(draining)return;draining=true;
   try{
@@ -441,21 +463,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      const folderPath=resolve(workRoot,String(values.path||''));
      if(folderPath!==workRoot&&!folderPath.startsWith(workRoot+sep))throw fault(400,'invalid_path','Choose a folder inside the application files root.');
      if(!existsSync(folderPath)||!statSync(folderPath).isDirectory())throw fault(400,'invalid_path','That folder does not exist on the server.');
-     const files=[];let totalSize=0;
-     const walk=(dir,relative)=>{
-      for(const entry of readdirSync(dir,{withFileTypes:true})){
-       if(files.length>=2000)throw fault(400,'too_many_files','The folder contains more than 2,000 files.');
-       if(['node_modules','.git','.cache','.next','dist','.npm'].includes(entry.name))continue;
-       const full=join(dir,entry.name),child=relative?relative+'/'+entry.name:entry.name;
-       if(entry.isDirectory()){walk(full,child);continue;}
-       if(!entry.isFile())continue;
-       const content=readFileSync(full);
-       totalSize+=content.length;
-       if(totalSize>48*1024*1024)throw fault(400,'too_large','The folder exceeds the 48 MB source limit.');
-       files.push({path:child,content:content.toString('base64')});
-      }
-     };
-     walk(folderPath,'');
+     const files=collectApplicationFolderFiles(workRoot,values.path);
      if(!files.length)throw fault(400,'empty_folder','Choose a folder that contains project files.');
      let app,job,plan;
      try{
@@ -481,7 +489,8 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      requireSession(req,'owner',true);
      const slug=decodeURIComponent(path.split('/')[3]),values=await body(req,64*1024*1024);
      const app=registry.application(slug);if(!app)throw fault(404,'unknown_application','No such application.');
-     const sources=inspectSources(values.files||[]);
+     const sourceFiles=Array.isArray(values.files)&&values.files.length?values.files:collectApplicationFolderFiles(resolve(config.workDirectory||'/var/lib/vps-manager-work'),values.path);
+     const sources=inspectSources(sourceFiles);
      const plan=planRecipe({framework:values.framework||app.framework,layout:sources.layout,packageJson:sources.packageJson,startCmd:values.startCmd,buildCmd:values.buildCmd,healthPath:values.healthPath,hasRequirements:!!sources.files['requirements.txt']});
      const job=registry.enqueueBuild(slug,'redeploy',plan.steps,plan.execStart);
      if(Array.isArray(values.env))for(const item of values.env.slice(0,64))registry.setEnv(slug,String(item.key||''),String(item.value??''));

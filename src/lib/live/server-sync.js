@@ -438,6 +438,12 @@ export function initialize(consoleBindings, host = {}) {
      env: values.env || []
     });
    },
+   async redeploy(values) {
+    return api('/api/applications/' + encodeURIComponent(values.slug) + '/redeploy', 'POST', {
+     path: rel('projects', values.path),
+     env: values.env || []
+    });
+   },
    async status(slug) {
     const rows = await api('/api/applications');
     const list = Array.isArray(rows) ? rows : rows.applications || [];
