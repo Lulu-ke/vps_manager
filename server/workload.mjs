@@ -381,6 +381,7 @@ const operations={
    try{writeFileSync(logPath,log);}catch{}
    let probe={healthy:false,status:0};
    try{spawnSync('chown',['-R',appUser(values.slug)+':'+appUser(values.slug),resolve(root,values.slug)],{timeout:120_000});}catch{}
+   try{spawnSync('chmod',['-R','a+rX',resolve(root,values.slug)],{timeout:120_000});}catch{}
    if(plan.kind==='static'){probe={healthy:true,status:200};}
    else{launch(values.slug,{cwd:release,port:values.port,execStart:plan.execStart,memoryMax:values.memoryMax,env:values.env||[]});probe=await health(values.port,values.healthPath||'/',values.healthTimeout||host?.healthTimeout);}
    if(!probe.healthy){
