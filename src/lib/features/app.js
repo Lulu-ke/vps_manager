@@ -609,6 +609,11 @@ try {
 } catch {
   state = seed();
 }
+const IP_HOSTNAME = /^\d{1,3}(\.\d{1,3}){3}$/;
+for (const app of state.apps || []) {
+  if (IP_HOSTNAME.test(app.defaultDomain || '')) app.defaultDomain = (app.slug || app.name || 'app') + '.apps.portside.host';
+  if (IP_HOSTNAME.test(app.domain || '')) app.domain = app.defaultDomain;
+}
 function hydrateApps() {
   state.fileManager ||= fileSystem.createStore();
   consoleBindings.PortsideExplorer.hydrate(state);
