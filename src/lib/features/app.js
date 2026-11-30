@@ -2438,6 +2438,7 @@ async function runDeployment(existing) {
         }).catch(() => {});
       }, 8000);
     } catch (error) {
+      console.error('[DEPLOY-DEBUG]', folderPath, 'entries-under:', state.fileManager.entries.filter(item => item.path && item.path.startsWith(folderPath + '/')).length, 'total:', state.fileManager.entries.length, error.message);
       deploymentInProgress = false;
       render();
       setModal('Deployment failed', 'Nothing was deployed. The application steps can be retried.', __view(V230, [e(error.message)]), btn('Close', 'close-modal', '', 'ghost'));
