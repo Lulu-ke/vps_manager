@@ -613,6 +613,7 @@ const IP_HOSTNAME = /^\d{1,3}(\.\d{1,3}){3}$/;
 for (const app of state.apps || []) {
   if (IP_HOSTNAME.test(app.defaultDomain || '')) app.defaultDomain = (app.slug || app.name || 'app') + '.apps.portside.host';
   if (IP_HOSTNAME.test(app.domain || '')) app.domain = app.defaultDomain;
+  if (!app.serverPath && (app.slug || app.name) && app.source === 'folder') app.serverPath = consoleBindings.PlatformConfig.projectRoot + '/' + (app.slug || app.name);
 }
 function hydrateApps() {
   state.fileManager ||= fileSystem.createStore();
@@ -2272,7 +2273,7 @@ async function runDeployment(existing) {
     if (settings.source === 'github' && !state.github) throw new Error('Connect demo GitHub in Settings first.');
     if (settings.source === 'folder') {
       if (serverSync?.live?.()) {
-        const folderPath = settings.serverPath || settings.rootFolder,
+        const folderPath = settings.serverPath || (target?.slug ? consoleBindings.PlatformConfig.projectRoot + '/' + target.slug : settings.rootFolder),
           store = state.fileManager;
         if (folderPath && store && !store.entries.some(item => item.path && item.path.startsWith(folderPath + '/'))) {
           try {
@@ -2282,7 +2283,7 @@ async function runDeployment(existing) {
           } catch {}
         }
       }
-      folderReport = consoleBindings.PortsideProjects.assertReady(state.fileManager, settings.serverPath || settings.rootFolder, state);
+      folderReport = consoleBindings.PortsideProjects.assertReady(state.fileManager, folderPath, state);
       if (!existing && settings.selectedSourceRevision && folderReport.revision !== settings.selectedSourceRevision) throw new Error('The project changed since you selected it. Select the folder again to review the current files.');
       const serverBackedFolder = serverSync?.live?.() && folderReport.files.every(name => fileSystem.get(state.fileManager, __concat(__concat(folderReport.rootFolder, '/'), name))?.server);
       if (!serverBackedFolder && await consoleBindings.PortsideContent.missing(folderReport.files.map(name => fileSystem.get(state.fileManager, __concat(__concat(folderReport.rootFolder, '/'), name))?.blobId))) throw new Error('Some source file contents are unavailable. Re-upload the original project.');
