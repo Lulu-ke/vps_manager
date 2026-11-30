@@ -494,7 +494,7 @@ function enqueueBuildJob(job){pending.push(job);drainQueue();}
      const plan=planRecipe({framework:values.framework||app.framework,layout:sources.layout,packageJson:sources.packageJson,startCmd:values.startCmd,buildCmd:values.buildCmd,healthPath:values.healthPath,hasRequirements:!!sources.files['requirements.txt']});
      const job=registry.enqueueBuild(slug,'redeploy',plan.steps,plan.execStart);
      if(Array.isArray(values.env))for(const item of values.env.slice(0,64))registry.setEnv(slug,String(item.key||''),String(item.value??''));
-     enqueueBuildJob({jobId:job.jobId,payload:{jobId:job.jobId,slug,revision:job.revision,recipe:plan.framework,kind:plan.kind,port:app.port,healthPath:plan.healthPath,steps:plan.steps,execStart:plan.execStart,env:registry.getEnv(slug),files:(values.files||[]).map(file=>({path:file.path,content:file.content}))}});
+     enqueueBuildJob({jobId:job.jobId,payload:{jobId:job.jobId,slug,revision:job.revision,recipe:plan.framework,kind:plan.kind,port:app.port,healthPath:plan.healthPath,steps:plan.steps,execStart:plan.execStart,env:registry.getEnv(slug),files:sourceFiles.map(file=>({path:file.path,content:file.content}))}});
      store.audit('app.redeployed');
      return send(res,202,{slug,revision:job.revision,jobId:job.jobId,origin:originOf(app)});
     }
