@@ -2313,7 +2313,7 @@ async function runDeployment(existing) {
       }
     }
   } catch (error) {
-    toast(error.message, 'error');
+    toast('[DBG]' + (settings.serverPath || '?') + ' | kids=' + state.fileManager.entries.filter(item => item.path && item.path.startsWith((settings.serverPath || '?') + '/')).length + ' | total=' + state.fileManager.entries.length + ' | ' + error.message, 'error');
     return;
   } finally {
     deploymentChecking = false;
