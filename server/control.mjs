@@ -1,4 +1,5 @@
 import http from 'node:http';
+import https from 'node:https';
 import {spawn} from 'node:child_process';
 import {catalogList,catalogEntry} from './catalog.mjs';
 import {readFileSync,statSync,realpathSync,existsSync,lstatSync,unlinkSync,chmodSync,createReadStream,readdirSync,mkdirSync} from 'node:fs';
@@ -141,6 +142,43 @@ function enqueueBuildJob(job){pending.push(job);drainQueue();}
  function requireSession(req,kind='owner',csrf=false){const raw=rawCookie(req),current=store.session(raw);if(!current||current.kind!==kind)throw fault(401,'authentication_required','Sign in to continue.');if(csrf&&!equal(req.headers['x-csrf-token'],current.csrfToken))throw fault(403,'invalid_csrf','Refresh this page and try again.');return {raw,...current};}
  async function body(req,limit=8192){if(!(req.headers['content-type']||'').toLowerCase().startsWith('application/json'))throw fault(415,'json_required','Send a JSON request.');let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>limit)throw fault(413,'request_too_large','The request is too large.');chunks.push(chunk);}try{const parsed=JSON.parse(Buffer.concat(chunks).toString('utf8'));if(!parsed||typeof parsed!=='object'||Array.isArray(parsed))throw new Error();return parsed;}catch{throw fault(400,'invalid_json','The request is not valid JSON.');}}
  async function passwordWork(fn){if(hashing)throw fault(429,'authentication_busy','Another sign-in is being checked. Try again shortly.');hashing=true;try{return await fn();}finally{hashing=false;}}
+ function webtoolFetch(url,{method='GET',jar={},form=null,timeout=6000}={}){
+  return new Promise((resolve,reject)=>{
+   const target=new URL(url),secure=target.protocol==='https:';
+   const payload=form?new URLSearchParams(form).toString():null;
+   const request=(secure?https:http).request({hostname:target.hostname,port:Number(target.port)||(secure?443:80),path:target.pathname+target.search,method,headers:{...(payload?{'content-type':'application/x-www-form-urlencoded','content-length':Buffer.byteLength(payload)}:{}),...(Object.keys(jar).length?{cookie:Object.entries(jar).map(([name,value])=>name+'='+value).join('; ')}:{})},...(secure?{rejectUnauthorized:false}:{})},response=>{
+    for(const raw of response.headers['set-cookie']||[]){const pair=raw.split(';')[0],split=pair.indexOf('=');if(split>0)jar[pair.slice(0,split)]=pair.slice(split+1);}
+    let text='';response.setEncoding('utf8');response.on('data',chunk=>{text+=chunk;if(text.length>2_000_000)request.destroy();});response.on('end',()=>resolve({status:response.statusCode,location:response.headers.location||null,text}));response.on('error',reject);
+   });
+   request.setTimeout(timeout,()=>request.destroy(new Error('Upstream timeout.')));
+   request.on('error',reject);
+   if(payload)request.write(payload);
+   request.end();
+  });
+ }
+ async function webtoolCreds(){
+  const stored=store.getSecret('webtools.mysqladmin');
+  if(stored){try{return JSON.parse(stored);}catch{/* fall through to regeneration */}}
+  const password=randomBytes(24).toString('base64url');
+  await workload.call('databases',{engine:'mysql',action:'admin',password}).catch(error=>{throw fault(502,'webtool_admin_failed',error.message);});
+  const credentials={user:'vpsmanager_pma',password};
+  store.setSecret('webtools.mysqladmin',JSON.stringify(credentials));
+  store.audit('webtool.mysqladmin_created');
+  return credentials;
+ }
+ async function launchPhpMyAdmin(){
+  const pmaPort=Number(config.phpmyadminPort)||8406;
+  const credentials=await webtoolCreds();
+  const jar={};
+  let page=await webtoolFetch('https://127.0.0.1:'+pmaPort+'/index.php',{jar});
+  if(page.status>=300&&page.status<400&&page.location)page=await webtoolFetch(new URL(page.location,'https://127.0.0.1:'+pmaPort+'/').toString(),{jar});
+  const token=(page.text.match(/name="token" value="([^"]+)"/)||[])[1];
+  if(!token)return null;
+  await webtoolFetch('https://127.0.0.1:'+pmaPort+'/index.php?route=/login',{method:'POST',jar,form:{pma_username:credentials.user,pma_password:credentials.password,token,server:'1'}});
+  const main=await webtoolFetch('https://127.0.0.1:'+pmaPort+'/index.php?route=/',{jar});
+  if(main.status===200&&!main.text.includes('name="pma_password"'))return jar;
+  return null;
+ }
  function pushOffhost(file){
   const raw=store.getSecret('backup.offhost');
   if(!raw)return Promise.reject(new Error('No off-host destination configured.'));
@@ -639,9 +677,9 @@ function enqueueBuildJob(job){pending.push(job);drainQueue();}
       const pmaPort=Number(config.phpmyadminPort)||8406,pgaPort=Number(config.pgadminPort)||8405;
       const tools={phpmyadmin:await listening(pmaPort),adminer:await listening(pmaPort),pgadmin:await listening(pgaPort)};
       const webtools={};
-      if(tools.phpmyadmin)webtools.phpmyadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/';
-      if(tools.adminer)webtools.adminer='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8406/adminer/';
-      if(tools.pgadmin)webtools.pgadmin='https://'+(req.headers.host||config.serverIP).split(':')[0]+':8405/';
+      if(tools.phpmyadmin)webtools.phpmyadmin='/api/webtools/launch/phpmyadmin';
+      if(tools.adminer)webtools.adminer='https://'+(req.headers.host||config.serverIP).split(':')[0]+':'+pmaPort+'/adminer/';
+      if(tools.pgadmin)webtools.pgadmin='/api/webtools/launch/pgadmin';
       return send(res,200,{databases:rows.map(row=>({...row,passwordSet:Boolean(store.getSecret('database.'+row.id))})),webtools});
      }
      if(req.method==='POST'&&/^\/api\/databases\/\d+\/password$/.test(path)){
@@ -680,6 +718,30 @@ function enqueueBuildJob(job){pending.push(job);drainQueue();}
       return send(res,200,{ok:true});
      }
      throw fault(405,'method_not_allowed','Unsupported method.');
+    }
+    if(path==='/api/webtools/authcheck'&&req.method==='GET'){
+     const current=requireSession(req,'owner');
+     res.setHeader('X-Remote-User',(store.owner()||{}).email||'');
+     store.audit('webtool.authcheck');
+     res.writeHead(204);res.end();return;
+    }
+    if(path.startsWith('/api/webtools/launch/')&&req.method==='GET'){
+     requireSession(req,'owner');
+     const tool=path.split('/')[4];
+     const host=(req.headers.host||config.serverIP).split(':')[0];
+     if(tool==='pgadmin'){
+      store.audit('webtool.launch.pgadmin');
+      res.writeHead(302,{Location:'https://'+host+':'+(Number(config.pgadminPort)||8405)+'/'});res.end();return;
+     }
+     if(tool==='phpmyadmin'){
+      let jar=null;
+      try{jar=await launchPhpMyAdmin();}
+      catch{/* upstream unreachable or login flow failed — fall through to manual login */}
+      store.audit(jar?'webtool.launch.phpmyadmin':'webtool.launch.phpmyadmin.manual');
+      const cookies=Object.entries(jar||{}).map(([name,value])=>name+'='+value+'; Path=/; Secure; HttpOnly; SameSite=Lax');
+      res.writeHead(302,{Location:'https://'+host+':'+(Number(config.phpmyadminPort)||8406)+'/index.php',...(cookies.length?{'Set-Cookie':cookies}:{})});res.end();return;
+     }
+     throw fault(404,'unknown_webtool','Unknown tool.');
     }
     if(path==='/api/settings/dashboard-address/activate'&&req.method==='POST'){
      requireSession(req,'owner',true);

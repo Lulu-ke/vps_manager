@@ -534,6 +534,17 @@ const operations={
     else{const pq=x=>x.replace(/"/g,'');const ph=x=>x.replace(/['\\]/g,'\\$&');run("ALTER USER \""+pq(user)+"\" WITH PASSWORD '"+ph(password)+"'");}
     return {ok:true};
    }
+   if(action==='admin'){
+    const safe=String(password||'').replace(/['\\]/g,'\\$&');
+    if(engine==='mysql'){
+     run("CREATE USER IF NOT EXISTS 'vpsmanager_pma'@'localhost' IDENTIFIED BY '"+safe+"'");
+     run("ALTER USER 'vpsmanager_pma'@'localhost' IDENTIFIED BY '"+safe+"'");
+     run("GRANT ALL PRIVILEGES ON *.* TO 'vpsmanager_pma'@'localhost' WITH GRANT OPTION");
+     run('FLUSH PRIVILEGES');
+     return {ok:true,user:'vpsmanager_pma'};
+    }
+    return {ok:true,user:null};
+   }
    if(action==='webtools'){
     const net=await import('node:net');
     const listening=port=>new Promise(resolve=>{const socket=net.default.connect({host:'127.0.0.1',port},()=>{socket.destroy();resolve(true);});socket.on('error',()=>resolve(false));socket.setTimeout(1200,()=>{socket.destroy();resolve(false);});});

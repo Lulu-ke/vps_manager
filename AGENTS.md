@@ -19,7 +19,7 @@ Read `HANDOFF.md` first. This is the approved prototype converted to Svelte 5 / 
 - A selected mailbox has a focused settings view; the domain Email page owns the mailbox directory and delivery setup.
 - Setup: claim → admin account → IP or custom dashboard domain → dashboard. MFA is optional in Security. Dashboard domain remains editable in Server settings.
 - Preserve GitHub/ZIP/folder deployment, multi-language evidence, central runtime/deployment logs, protected file bytes/editor conflicts, database grants, DNS/SSL, schedules and domain email. The Deployments page hosts the live static-bundle panel; it renders only for an authenticated ready session so demo parity is unaffected.
-- phpMyAdmin and pgAdmin open normal new-tab links with noopener/noreferrer. When the live server reports a connected tool (`/api/databases` `webtools`), database tool buttons open the real service (phpMyAdmin :8406 for MySQL, pgAdmin :8405 or Adminer :8407 for PostgreSQL); the sample explorer route stays as the offline preview fallback only.
+- phpMyAdmin and pgAdmin open normal new-tab links with noopener/noreferrer, and the dashboard session carries over (SSO). Buttons open `/api/webtools/launch/phpmyadmin` (the control relays a sign-in as the vault-managed `vpsmanager_pma` MySQL admin) and `/api/webtools/launch/pgadmin` (nginx `auth_request` validates the dashboard session, then pgAdmin webserver auto-login with a shared secret takes over). Adminer keeps its own login. The sample explorer route stays as the offline preview fallback only.
 - Preserve same-origin browser state and file storage. Keep legacy deep links working alongside canonical SvelteKit hash routes.
 
 ## Trust boundaries
