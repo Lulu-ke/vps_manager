@@ -54,7 +54,17 @@ function create(options) {
   function render(section, id, mode = 'view') {
     const entry = entryFor(latest(), section, id);
     if (!entry || entry.kind === 'folder') return __view(V307, []);
-    return __view(V311, [ic('folder'), consoleBindings.PlatformBrand.html(), e(entry.name), e(entry.name), mode === 'edit' ? 'Editor' : 'Viewer', code.isText(entry) ? __view(V308, [url(section, id, mode === 'edit' ? 'view' : 'edit'), ic(mode === 'edit' ? 'eye' : 'file'), mode === 'edit' ? 'View' : 'Edit']) : '', ic('download'), mode === 'edit' ? __view(V309, []) : '', e(entry.path), e(entry.path), section === 'storage' ? 'Protected stored file' : 'Application source file', __join(Object.entries(code.modes).map(([value, label]) => __view(V310, [value, label])), ''), ic('search'), ic('arrowRight'), ic('close'), mode === 'edit' ? 'Changes are saved in this browser. Redeploy to apply source changes.' : 'Read-only file view · Uploaded code is never executed.']);
+    return __view(V311, [ic('folder'), consoleBindings.PlatformBrand.html(), e(entry.name), e(entry.name), mode === 'edit' ? 'Editor' : 'Viewer', code.isText(entry) ? __view(V308, [url(section, id, mode === 'edit' ? 'view' : 'edit'), ic(mode === 'edit' ? 'eye' : 'file'), mode === 'edit' ? 'View' : 'Edit']) : '', ic('download'), mode === 'edit' ? __view(V309, []) : '', e(entry.path), e(entry.path), section === 'storage' ? 'Protected stored file' : 'Application source file', __join(Object.entries(code.modes).map(([value, label]) => __view(V310, [value, label])), ''), ic('search'), ic('arrowRight'), ic('close'), mode === 'edit' ? (options.server?.live?.() ? 'Changes are saved on the server when you press Save.' : 'Changes are saved in this browser. Redeploy to apply source changes.') : 'Read-only file view · Uploaded code is never executed.']);
+  }
+  async function serverBlob(server, section, entry) {
+    if (section === 'storage' && entry.storageId) {
+      const raw = await fetch('/api/storage/' + entry.storageId + '/content', { credentials: 'same-origin' });
+      if (!raw.ok) throw new Error('The file could not be read from storage.');
+      const payload = await raw.json();
+      return new Blob([payload.content || ''], { type: payload.contentType || entry.mime || 'application/octet-stream' });
+    }
+    const result = await server.files.readFile(section, entry.path);
+    return new Blob([result.content ?? ''], { type: entry.mime || 'text/plain' });
   }
   async function mount(section, id, mode = 'view') {
     release();
@@ -64,7 +74,8 @@ function create(options) {
       root = document.querySelector('#code-content');
     if (!entry || !root) return;
     try {
-      let blob = await content.get(entry.blobId);
+      const server = options.server;
+      let blob = entry.server && server?.live?.() ? await serverBlob(server, section, entry) : await content.get(entry.blobId);
       const legacy = state.media?.find(file => file.id === entry.mediaId);
       if (!blob && legacy?.data) blob = content.dataURI(legacy.data);
       if (request !== sequence) return;
@@ -223,6 +234,10 @@ function create(options) {
         type: current.mime
       });
       if (blob.size > 1024 * 1024) throw new Error('The editor limit is 1 MB. Download your edits to keep a copy.');
+      const server = options.server;
+      if (server?.live?.()) {
+        await server.files.writeFile(current.section, entry.path, current.text);
+      }
       const [blobId] = await content.writeBatch([{
         blob
       }]);
@@ -253,8 +268,8 @@ function create(options) {
       current.original = current.text;
       current.dirty = false;
       current.blob = blob;
-      status('Saved in this browser');
-      toast('File saved. Redeploy to apply source changes.');
+      status(server?.live?.() ? 'Saved on the server' : 'Saved in this browser');
+      toast(server?.live?.() ? 'File saved on the server. Redeploy a connected application to apply the change.' : 'File saved. Redeploy to apply source changes.');
       return true;
     } catch (error) {
       current.saveError = error.message;

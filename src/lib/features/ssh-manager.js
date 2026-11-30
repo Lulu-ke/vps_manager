@@ -41,6 +41,8 @@ function create(options) {
     busy = false;
   const state = () => getState(),
     find = id => state().access.keys.find(key => key.id === id);
+  const server = options.server,
+    live = !!server?.live?.();
   const command = (label, name, extra = '', kind = '') => __view(V478, [kind, name, extra, e(label)]);
   const publicText = key => __concat(key.publicKey, key.comment ? __concat(' ', key.comment) : '');
   const keyType = key => key.type === 'ssh-rsa' ? 'RSA' : key.type === 'ssh-ed25519' ? 'Ed25519' : 'ECDSA';
@@ -191,6 +193,8 @@ function create(options) {
     }
     if (kind === 'confirm-delete') {
       for (const keyId of data.ids.split(',')) {
+        const key = find(keyId);
+        if (live && key?.serverId !== undefined) await server.ssh.remove(key.serverId);
         model.deleteKey(state(), keyId);
         privateExports.delete(keyId);
         selected.delete(keyId);
@@ -198,7 +202,7 @@ function create(options) {
       save();
       closeModal();
       render();
-      toast('SSH key metadata removed.');
+      toast(live ? 'SSH key removed from the server authorisation.' : 'SSH key metadata removed.');
     }
   }
   async function submit(form, values) {
@@ -244,12 +248,18 @@ function create(options) {
         authorize: !!values.authorize,
         isCurrent: () => form.isConnected !== false
       });
+      if (live) {
+        await server.ssh.create(values.comment || values.keyId || 'SSH key', publicText(key));
+        await server.pull(state());
+        const fresh = state().access.keys.find(item => item.fingerprint === key.fingerprint);
+        if (fresh) key.serverId = fresh.serverId;
+      }
       if (pair) privateExports.set(key.id, pair.privatePEM);
       save();
       closeModal();
       render();
       details(key.id, pair ? values.protection : '');
-      toast(pair ? 'Key pair ready. Download your encrypted private key.' : 'Public key imported.');
+      toast(live ? 'Public key deployed to the server.' : pair ? 'Key pair ready. Download your encrypted private key.' : 'Public key imported.');
     } finally {
       busy = false;
       if (submit) {

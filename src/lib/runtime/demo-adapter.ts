@@ -25,6 +25,7 @@ import {initialize as ssh} from '$lib/features/ssh-manager.js';
 import {initialize as workflows} from '$lib/features/operations-ui.js';
 import {initialize as assistant} from '$lib/features/floating-assistant.js';
 import {initialize as application} from '$lib/features/app.js';
+import {initialize as serverSync} from '$lib/live/server-sync.js';
 
 /** Browser-only reference adapter. Infrastructure integrations remain explicit mock operations. */
 export function createDemoRuntime(options:{serverContext?:{owner:{name:string;email:string}|null;serverIP:string;name:string;signOut?:()=>void}}={}){

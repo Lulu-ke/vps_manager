@@ -649,6 +649,13 @@ function hydrateApps() {
   consoleBindings.PlatformInstallation.hydrate(state);
 }
 hydrateApps();
+const serverSync = consoleBindings.ServerSync;
+if (serverSync?.live?.()) {
+  serverSync.pull(state).then(() => {
+    fileSystem.refreshProjects(state.fileManager);
+    render();
+  }).catch(() => {});
+}
 const ui = {
   appFilter: 'all',
   appSearch: '',
@@ -684,6 +691,7 @@ const busyApps = new Set();
 const main = document.querySelector('#main');
 const modal = document.querySelector('#modal');
 const explorer = consoleBindings.PortsideExplorer.create({
+  server: serverSync,
   getState: () => state,
   ui,
   e,
@@ -701,6 +709,7 @@ const explorer = consoleBindings.PortsideExplorer.create({
   onBusy: value => fileOperationInProgress = value
 });
 const fileEditor = consoleBindings.PortsideEditor.create({
+  server: serverSync,
   storageKey: STORAGE_KEY,
   getState: () => state,
   applyState: value => {
@@ -2750,7 +2759,7 @@ async function action(name, button) {
         setModal('Account', 'Signed in to ' + (liveSession.serverName || 'your server'), __view(VAccountSession, [e(liveName), e(liveSession.email || ''), ic('info'), e(liveInitials)]), __join([btn('Sign out', 'live-sign-out', 'user', 'danger'), btn('Done', 'close-modal', '', 'primary')], ' '));
         break;
       }
-      setModal('Your workspace', 'Personal account · Demo profile', __view(V293, [e(state.onboarding?.ownerName || 'Server admin'), e(state.workspace.name), ic('info')]), btn('Done', 'close-modal', '', 'primary'));
+      setModal('Your workspace', 'Personal account', __view(V293, [e(state.onboarding?.ownerName || 'Server admin'), e(state.workspace.name), ic('info')]), btn('Done', 'close-modal', '', 'primary'));
       break;
     }
     case 'live-sign-out': {
@@ -2772,7 +2781,7 @@ async function action(name, button) {
       help();
       break;
     case 'notifications':
-      setModal('You’re all caught up', 'Recent updates from your demo workspace.', __join(state.activity.slice(0, 5).map(a => __view(V294, [ic(a.icon), e(a.subject), e(a.text), e(a.detail), e(a.time)])), ''), btn('Done', 'close-modal', '', ''));
+      setModal('You’re all caught up', 'Recent updates from your workspace.', __join(state.activity.slice(0, 5).map(a => __view(V294, [ic(a.icon), e(a.subject), e(a.text), e(a.detail), e(a.time)])), ''), btn('Done', 'close-modal', '', ''));
       break;
     case 'file-section':
       ui.filesSection = button.dataset.section;
@@ -2784,10 +2793,11 @@ async function action(name, button) {
     case 'storage-revoke':
       {
         const key = state.storageKeys.find(item => item.id === id);
+        if (serverSync?.live?.() && key?.serverId !== undefined) await serverSync.tokens.revoke(key.serverId);
         if (key) key.revoked = true;
         save();
         storageApiAccess();
-        toast('Demo API credential revoked.');
+        toast(serverSync?.live?.() ? 'API credential revoked on the server.' : 'Demo API credential revoked.');
         break;
       }
     case 'new-app':
@@ -3312,19 +3322,22 @@ async function action(name, button) {
           return;
         }
         job.enabled = !job.enabled;
+        if (serverSync?.live?.() && job.serverId !== undefined) await serverSync.jobs.update(job.serverId, { enabled: job.enabled });
         save();
         render();
-        toast(__template(["", " ", " in demo."], [job.name, job.enabled ? 'enabled' : 'paused']));
+        toast(serverSync?.live?.() ? job.name + (job.enabled ? ' enabled on the server.' : ' paused on the server.') : __template(["", " ", " in demo."], [job.name, job.enabled ? 'enabled' : 'paused']));
         break;
       }
     case 'run-cron':
       await runCron(id);
       break;
     case 'delete-cron':
+      const removing = state.jobs.find(j => j.id === id);
+      if (serverSync?.live?.() && removing?.serverId !== undefined) await serverSync.jobs.remove(removing.serverId);
       state.jobs = state.jobs.filter(j => j.id !== id);
       save();
       render();
-      toast('Cron job removed from demo workspace.');
+      toast(serverSync?.live?.() ? 'Cron job removed from the server.' : 'Cron job removed from demo workspace.');
       break;
     case 'github-toggle':
       state.github = !state.github;
@@ -3531,7 +3544,7 @@ host.listen(document, 'submit', async event => {
       dbModel.setRemote(state, form.dataset.service, values);
       save();
       render();
-      toast('Demo access settings saved. No server ports were changed.');
+      toast('Access settings saved. Ports were not changed on the server.');
     } catch (error) {
       formError(form, error.message);
     }
@@ -3559,6 +3572,17 @@ host.listen(document, 'submit', async event => {
             password: values.password,
             role: values.role
           });
+          if (serverSync?.live?.()) {
+            const result = await serverSync.databases.create({
+              engine: values.engine,
+              name: values.name,
+              username: values.username,
+              password: values.password
+            });
+            created.database.serverId = result.id ?? created.database.serverId;
+            created.user.serverId = result.id ?? created.user.serverId;
+            await serverSync.pull(state);
+          }
           addActivity('database', created.database.database, 'created', __concat(created.database.engine, ' · Database and user'));
           save();
           closeModal();
@@ -3566,7 +3590,7 @@ host.listen(document, 'submit', async event => {
           location.hash = __template(["databases/", ""], [created.database.id]);
           render();
           dbConnect(created.database.id, created.user.id);
-          toast('Database and user access created in demo workspace.');
+          toast(serverSync?.live?.() ? 'Database and user created on the server.' : 'Database and user access created in demo workspace.');
         } catch (error) {
           formError(form, error.message);
         }
@@ -3623,10 +3647,13 @@ host.listen(document, 'submit', async event => {
     case 'db-password-form':
       try {
         dbModel.resetPassword(state, form.dataset.user, values.password);
+        if (serverSync?.live?.() && state.databases.find(db => db.id === form.dataset.database)?.serverId !== undefined) {
+          await serverSync.databases.password(state.databases.find(db => db.id === form.dataset.database).serverId, values.password);
+        }
         save();
         closeModal();
         render();
-        toast('Demo password updated. Redeploy linked applications.');
+        toast(serverSync?.live?.() ? 'Password updated on the server. Redeploy linked applications.' : 'Demo password updated. Redeploy linked applications.');
       } catch (error) {
         formError(form, error.message);
       }
@@ -3819,10 +3846,21 @@ host.listen(document, 'submit', async event => {
           last: 'Not run yet',
           result: 'Pending'
         });
+        if (serverSync?.live?.()) {
+          const slug = serverSync.slugForApp(values.app);
+          await serverSync.jobs.create({
+            name: values.name.trim(),
+            command: values.command.trim(),
+            schedule,
+            timezone: 'UTC',
+            ...(slug ? { appSlug: slug } : {})
+          });
+          await serverSync.pull(state);
+        }
         save();
         closeModal();
         render();
-        toast('Cron job added to demo workspace.');
+        toast(serverSync?.live?.() ? 'Cron job saved on the server.' : 'Cron job added to demo workspace.');
         break;
       }
     case 'env-form':
@@ -3854,9 +3892,15 @@ host.listen(document, 'submit', async event => {
           formError(form, 'Enter a name and choose at least one permission.');
           return;
         }
-        const token = __concat('demo_storage_', crypto.randomUUID().replaceAll('-', ''));
+        let token = __concat('demo_storage_', crypto.randomUUID().replaceAll('-', ''));
+        let serverKey = null;
+        if (serverSync?.live?.()) {
+          serverKey = await serverSync.tokens.create(values.name.trim(), permissions);
+          token = serverKey.token || token;
+        }
         const key = {
-          id: uid('storage-key'),
+          id: serverKey?.id ? 'token-' + serverKey.id : uid('storage-key'),
+          serverId: serverKey?.id,
           name: values.name.trim(),
           permissions,
           token,
@@ -3865,12 +3909,18 @@ host.listen(document, 'submit', async event => {
         state.storageKeys.push(key);
         save();
         host.paint(document.querySelector('#storage-key-output'), __view(V305, [e(token), e(token), ic('copy'), e(token)]));
-        toast('Demo API credential created.');
+        toast(serverSync?.live?.() ? 'API credential created on the server. Copy it now — it is never shown again.' : 'Demo API credential created.');
         break;
       }
     case 'media-link-form':
       {
         const file = state.media.find(f => f.id === form.dataset.id);
+        if (serverSync?.live?.() && file?.storageId !== undefined) {
+          const shared = await serverSync.storage.share(file.storageId, Number(values.expiry) * 1000);
+          const link = shared.url ? location.origin + shared.url : shared.url;
+          host.paint(document.querySelector('#token-output'), __view(V306, [e(link), e(link), ic('copy'), e(Number(values.expiry) === 3600 ? '1 hour' : Number(values.expiry) === 86400 ? '24 hours' : '7 days')]));
+          break;
+        }
         const token = typeof crypto.randomUUID === 'function' ? crypto.randomUUID().replaceAll('-', '') : Math.random().toString(36).slice(2);
         const expires = __concat(Math.floor(Date.now() / 1000), Number(values.expiry));
         const link = __template(["https://media.example.com/", "?token=demo_", "&expires=", ""], [__join((file.path || __concat('/', file.name)).replace(/^\/storage\//, '').replace(/^\//, '').split('/').map(encodeURIComponent), '/'), token, expires]);

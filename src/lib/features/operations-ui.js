@@ -282,6 +282,28 @@ function create(options) {
     busyJobs.add(jobId);
     render();
     try {
+      const liveServer = consoleBindings.ServerSync?.live?.();
+      const current0 = state().jobs.find(job => job.id === jobId);
+      if (liveServer && current0?.serverId !== undefined) {
+        await consoleBindings.ServerSync.jobs.run(current0.serverId);
+        current0.last = 'Just now';
+        current0.result = 'Queued';
+        current0.runs = current0.runs || [];
+        current0.runs.unshift({
+          id: crypto.randomUUID(),
+          at: new Date().toISOString(),
+          result: 'Queued',
+          durationMs: 0,
+          output: 'Run queued on the server. Output appears with the next digest.'
+        });
+        current0.runs = current0.runs.slice(0, 30);
+        model.audit(state(), 'schedule.run', current0.name, 'queued on the server');
+        save();
+        render();
+        jobDetails(jobId);
+        toast('Run queued on the server.');
+        return;
+      }
       await new Promise(resolve => setTimeout(resolve, 500));
       const current = state().jobs.find(job => job.id === jobId);
       if (!current) return;

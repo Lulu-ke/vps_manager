@@ -108,6 +108,66 @@ function create(options) {
     objectURLs.forEach(url => URL.revokeObjectURL(url));
     objectURLs = [];
   }
+  const server = options.server;
+  const live = !!server?.live?.();
+  function serverBusy(value) {
+    onBusy?.(value);
+  }
+  // Replace the entries of one directory (and add missing parents) with the server listing.
+  function mergeServerEntries(store, dirPath, fetched) {
+    const dir = fs.get(store, dirPath);
+    if (!dir || dir.kind !== 'folder') return;
+    const keep = store.entries.filter(entry => fs.inside(entry.path, dirPath) && !dirPath.startsWith(entry.path + '/') || entry.path === dirPath || !fs.inside(entry.path, dirPath));
+    // drop only the immediate children of dirPath
+    const children = store.entries.filter(entry => entry.path !== dirPath && fs.parent(entry.path) === dirPath);
+    const childIds = new Set(children.map(entry => entry.id));
+    let next = store.entries.filter(entry => !childIds.has(entry.id));
+    const seen = new Set(next.map(entry => entry.path));
+    const ensureFolders = path => {
+      if (seen.has(path) || !fs.inside(path, store.root)) return;
+      ensureFolders(fs.parent(path));
+      if (seen.has(path)) return;
+      next.push({
+        id: 'folder-' + path.replaceAll('/', '-'),
+        kind: 'folder',
+        name: fs.name(path),
+        path,
+        modified: new Date().toISOString(),
+        server: true
+      });
+      seen.add(path);
+    };
+    for (const item of fetched) {
+      const path = fs.normalize(dirPath + '/' + item.name, store.root);
+      if (item.kind === 'folder') {
+        ensureFolders(path);
+        continue;
+      }
+      ensureFolders(fs.parent(path));
+      next.push({
+        id: 'file-' + path.replaceAll('/', '-'),
+        kind: 'file',
+        name: item.name,
+        path,
+        size: item.size || 0,
+        modified: item.modified,
+        server: true,
+        storageId: item.storageId,
+        mime: item.mime,
+        ...(item.textCache !== undefined ? { textCache: item.textCache } : {})
+      });
+      seen.add(path);
+    }
+    store.entries = next;
+  }
+  async function refreshFromServer(section = ui.filesSection) {
+    if (!live) return;
+    const store = storeFor(section);
+    const fetched = await server.files.listDir(section, section === 'storage' ? store.root : pathFor(section));
+    mergeServerEntries(store, section === 'storage' ? store.root : fs.get(store, pathFor(section)) ? pathFor(section) : store.root, fetched);
+    if (section === 'storage') syncMedia();
+    saveChanges();
+  }
   function syncMedia() {
     const previous = new Map(state().media.map(file => [file.id, file]));
     state().media = state().storageFileManager.entries.filter(entry => entry.kind !== 'folder').map(entry => {
@@ -132,6 +192,16 @@ function create(options) {
     save();
   }
   async function blobFor(entry) {
+    if (live && entry.server) {
+      if (ui.filesSection === 'storage' && entry.storageId) {
+        const raw = await fetch('/api/storage/' + entry.storageId + '/content', { credentials: 'same-origin' });
+        if (!raw.ok) throw new Error('The file could not be read from storage.');
+        const payload = await raw.json();
+        return new Blob([payload.content || ''], { type: payload.contentType || entry.mime || 'application/octet-stream' });
+      }
+      const result = await server.files.readFile(ui.filesSection, entry.path);
+      return new Blob([result.content ?? ''], { type: entry.mime || mimeFor(entry.name) || 'application/octet-stream' });
+    }
     let blob = await content.get(entry.blobId);
     if (blob) return blob;
     const legacy = state().media.find(file => file.id === entry.mediaId);
@@ -298,14 +368,14 @@ function create(options) {
         blobId: entry.blobId,
         section: ui.filesSection
       };
-      setModal(entry.name, 'Changes are saved to your browser. Redeploy a connected application to apply source changes.', __view(V342, [e(text), e(entry.path)]), __view(V343, [tabLink(entry, 'view', 'View in new tab'), tabLink(entry, 'edit', 'Edit in new tab'), command('Cancel', 'close', '', '', 'ghost')]), true);
+      setModal(entry.name, live ? 'Edit and save straight to the server.' : 'Changes are saved to your browser. Redeploy a connected application to apply source changes.', __view(V342, [e(text), e(entry.path)]), __view(V343, [tabLink(entry, 'view', 'View in new tab'), tabLink(entry, 'edit', 'Edit in new tab'), command('Cancel', 'close', '', '', 'ghost')]), true);
     } else if (/^image\/(png|jpe?g|webp|gif|avif|bmp)$/i.test(blob.type || entry.mime || '')) {
       const url = URL.createObjectURL(blob);
       objectURLs.push(url);
       setModal(entry.name, __template(["", " \xB7 Private browser-local file"], [fmt(blob.size)]), __view(V344, [url, e(entry.name)]), __template(["", "", "", ""], [tabLink(entry, 'view', 'Open in new tab'), command('Close', 'close', '', '', 'ghost'), command('Download', 'download', 'download', __template(["data-id=\"", "\""], [e(entry.id)]), 'primary')]), true);
     } else setModal(entry.name, 'File details', __view(V345, [ic('file'), e(blob.type || 'Binary file'), fmt(blob.size)]), __template(["", "", "", ""], [tabLink(entry, 'view', 'Open in new tab'), command('Close', 'close', '', '', 'ghost'), command('Download', 'download', 'download', __template(["data-id=\"", "\""], [e(entry.id)]), 'primary')]));
   }
-  function openFolder(path) {
+  async function openFolder(path) {
     ui.fileTreeMobileOpen = false;
     const store = storeFor(),
       normalized = fs.normalize(path, store.root);
@@ -314,6 +384,11 @@ function create(options) {
     selection.clear();
     ui.fileSearch = '';
     closeMenu();
+    if (live) {
+      try {
+        await refreshFromServer();
+      } catch { /* show what we have */ }
+    }
     render();
   }
   function readinessDialog(path) {
@@ -414,6 +489,19 @@ function create(options) {
   }
   async function applyOperation(ids, operation, values = {}) {
     const store = storeFor();
+    if (live) {
+      serverBusy(true);
+      try {
+        for (const root of fs.rootsFor(store, ids)) {
+          if (operation === 'delete') await server.files.op(ui.filesSection, 'delete', root.path);
+          if (operation === 'rename') await server.files.op(ui.filesSection, 'rename', root.path, fs.parent(root.path) + '/' + fs.validName(values.newName));
+          if (operation === 'move') await server.files.op(ui.filesSection, 'rename', root.path, values.destination + '/' + root.name);
+          if (operation === 'copy') await server.files.op(ui.filesSection, 'copy', root.path, values.destination + '/' + root.name);
+        }
+      } finally {
+        serverBusy(false);
+      }
+    }
     if (operation === 'delete' && ui.filesSection === 'projects') {
       const paths = fs.rootsFor(store, ids).map(entry => entry.path),
         apps = state().apps.filter(app => app.source === 'folder' && paths.some(path => fs.inside(app.serverPath || '', path)));
@@ -516,8 +604,17 @@ function create(options) {
     syncMedia();
     save();
     selection.clear();
+    if (live) {
+      serverBusy(true);
+      try {
+        for (const item of pending) await server.files.upload(context.section || ui.filesSection, context.path || pathFor(), item.blob instanceof File ? item.blob : new File([item.blob], item.entry.name, { type: item.blob.type }));
+        await refreshFromServer(context.section || ui.filesSection);
+      } finally {
+        serverBusy(false);
+      }
+    }
     render();
-    toast(__template(["", " ", " to this browser."], [pending.length, pending.length === 1 ? 'file uploaded' : 'files uploaded']));
+    toast(live ? pending.length + (pending.length === 1 ? ' file uploaded to the server.' : ' files uploaded to the server.') : __template(["", " ", " to this browser."], [pending.length, pending.length === 1 ? 'file uploaded' : 'files uploaded']));
     return pending.map(item => item.entry);
   }
   function extractDialog(entry) {
@@ -567,6 +664,18 @@ function create(options) {
     ui.filesSection = section;
     setPath(result.destination, section);
     selection.clear();
+    if (live) {
+      serverBusy(true);
+      try {
+        for (const item of pending) {
+          if (item.entry.kind === 'archive') continue;
+          await server.files.upload(section, result.destination, new File([item.blob], item.entry.name, { type: item.blob.type || 'application/octet-stream' }));
+        }
+        await refreshFromServer(section);
+      } finally {
+        serverBusy(false);
+      }
+    }
     return result;
   }
   function mimeFor(name) {
@@ -664,6 +773,11 @@ function create(options) {
           break;
         case 'refresh':
           selection.clear();
+          if (live) {
+            await guard(() => refreshFromServer());
+            toast('Folder refreshed from the server.');
+            break;
+          }
           render();
           break;
         case 'open':
@@ -797,7 +911,7 @@ function create(options) {
         case 'details':
           if (entry) {
             const children = storeFor().entries.filter(item => item.path !== entry.path && fs.inside(item.path, entry.path));
-            setModal(entry.name, 'File details', __view(V360, [__join([['Path', entry.path], ['Type', entry.kind], ['Size', fmt(entry.kind === 'folder' ? children.reduce((n, item) => __concat(n, item.size || 0), 0) : entry.size)], ['Modified', new Date(entry.modified).toLocaleString()], ['Contents', entry.kind === 'folder' ? __template(["", " items"], [children.length]) : entry.sample ? 'Sample illustration' : entry.blobId ? 'Saved in this browser' : 'Upload original to restore contents'], ['Access', ui.filesSection === 'storage' ? 'Private · token / API access in a real installation' : 'Internal application files']].map(([label, value]) => __view(V359, [e(label), e(value)])), '')]), command('Close', 'close', '', '', 'primary'));
+            setModal(entry.name, 'File details', __view(V360, [__join([['Path', entry.path], ['Type', entry.kind], ['Size', fmt(entry.kind === 'folder' ? children.reduce((n, item) => __concat(n, item.size || 0), 0) : entry.size)], ['Modified', new Date(entry.modified).toLocaleString()], ['Contents', entry.kind === 'folder' ? __template(["", " items"], [children.length]) : entry.sample ? 'Sample illustration' : entry.blobId ? 'Saved in this browser' : 'Upload original to restore contents'], ['Access', ui.filesSection === 'storage' ? 'Private · token / API access' : 'Internal application files']].map(([label, value]) => __view(V359, [e(label), e(value)])), '')]), command('Close', 'close', '', '', 'primary'));
           }
           break;
         case 'close':
@@ -842,6 +956,14 @@ function create(options) {
           blob
         }]);
         entry.blobId = key;
+        if (live) {
+          serverBusy(true);
+          try {
+            await server.files.writeFile(ui.filesSection, entry.path, values.content);
+          } finally {
+            serverBusy(false);
+          }
+        }
         entry.size = blob.size;
         entry.modified = new Date().toISOString();
         if (consoleBindings.PortsideProjects.metadataName(entry.name)) {
@@ -852,15 +974,24 @@ function create(options) {
         editor = null;
         modalClose();
         render();
-        toast('File saved. Redeploy to apply application source changes.');
+        toast(live ? 'File saved on the server. Redeploy a connected application to apply the change.' : 'File saved. Redeploy to apply application source changes.');
         return;
       }
       if (!formContext || formContext.section !== ui.filesSection) throw new Error('Reopen this form in its original file area.');
       if (type === 'folder') {
         const path = __concat(__concat(formContext.parent, '/'), fs.validName(values.name));
         if (fs.get(storeFor(), path)) throw new Error('A file or folder with this name already exists.');
+        if (live) {
+          serverBusy(true);
+          try {
+            await server.files.mkdir(ui.filesSection, formContext.parent, fs.validName(values.name));
+          } finally {
+            serverBusy(false);
+          }
+        }
         fs.createFolder(storeFor(), path);
         saveChanges();
+        if (live) await refreshFromServer();
       }
       if (type === 'file') {
         const name = fs.validName(values.name);
@@ -869,6 +1000,14 @@ function create(options) {
           type: mimeFor(name)
         });
         if (blob.size > 1024 * 1024) throw new Error('Text files in the editor are limited to 1 MB.');
+        if (live) {
+          serverBusy(true);
+          try {
+            await server.files.createFile(ui.filesSection, formContext.parent, name, values.content || '');
+          } finally {
+            serverBusy(false);
+          }
+        }
         const [key] = await content.writeBatch([{
           blob
         }]);
@@ -882,6 +1021,7 @@ function create(options) {
           } : {})
         });
         saveChanges();
+        if (live) await refreshFromServer();
       }
       if (type === 'rename') await applyOperation([formContext.id], 'rename', {
         newName: values.name
