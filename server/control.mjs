@@ -83,7 +83,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
  const walk=(dir,relative)=>{
   for(const entry of readdirSync(dir,{withFileTypes:true})){
    if(files.length>=2000)throw fault(400,'too_many_files','The folder contains more than 2,000 files.');
-   if(['node_modules','.git','.cache','.next','dist','.npm'].includes(entry.name))continue;
+   if(['node_modules','.git','.cache','.next','dist','.npm','builds','releases','logs','env','.vps-manager'].includes(entry.name))continue;
    const full=join(dir,entry.name),child=relative?relative+'/'+entry.name:entry.name;
    if(entry.isDirectory()){walk(full,child);continue;}
    if(!entry.isFile())continue;
