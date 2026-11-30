@@ -593,7 +593,7 @@ const operations={
    throw new Error('Unknown domain operation.');
   },
   async 'files'(values){
-   const allowedRoots=[root,resolve('/srv/vps-manager-storage')];
+   const allowedRoots=[root,resolve('/srv/vps-manager-storage'),resolve(host?.sshHome||'/home/vpsmanager')];
    const rootPath=allowedRoots.find(candidate=>values.root&&resolve(String(values.root))===candidate);
    if(!rootPath)throw new Error('Unknown file root.');
    if(!existsSync(rootPath))mkdirSync(rootPath,{recursive:true,mode:0o750});

@@ -23,3 +23,5 @@ export {default as LiveWebmail} from '$lib/live/Webmail.svelte';
 export {default as LiveMonitoring} from '$lib/live/Monitoring.svelte';
 
 export {default as LiveSecurity} from '$lib/live/Security.svelte';
+
+export {initialize as initializeServerSync} from '$lib/live/server-sync.js';

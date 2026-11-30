@@ -433,6 +433,50 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
      store.audit('app.created');
      return send(res,202,{slug:app.slug,port:app.port,origin:originOf(app),revision:job.revision,jobId:job.jobId,framework:plan.framework,kind:plan.kind});
     }
+    if(req.method==='POST'&&path==='/api/applications/folder'){
+     requireSession(req,'owner',true);
+     if(!config.appsDirectory)throw fault(501,'not_available','Application deployment is not enabled on this server yet.');
+     const values=await body(req,1024*1024);
+     const workRoot=resolve(config.workDirectory||'/var/lib/vps-manager-work');
+     const folderPath=resolve(workRoot,String(values.path||''));
+     if(folderPath!==workRoot&&!folderPath.startsWith(workRoot+sep))throw fault(400,'invalid_path','Choose a folder inside the application files root.');
+     if(!existsSync(folderPath)||!statSync(folderPath).isDirectory())throw fault(400,'invalid_path','That folder does not exist on the server.');
+     const files=[];let totalSize=0;
+     const walk=(dir,relative)=>{
+      for(const entry of readdirSync(dir,{withFileTypes:true})){
+       if(files.length>=2000)throw fault(400,'too_many_files','The folder contains more than 2,000 files.');
+       if(['node_modules','.git','.cache','.next','dist','.npm'].includes(entry.name))continue;
+       const full=join(dir,entry.name),child=relative?relative+'/'+entry.name:entry.name;
+       if(entry.isDirectory()){walk(full,child);continue;}
+       if(!entry.isFile())continue;
+       const content=readFileSync(full);
+       totalSize+=content.length;
+       if(totalSize>48*1024*1024)throw fault(400,'too_large','The folder exceeds the 48 MB source limit.');
+       files.push({path:child,content:content.toString('base64')});
+      }
+     };
+     walk(folderPath,'');
+     if(!files.length)throw fault(400,'empty_folder','Choose a folder that contains project files.');
+     let app,job,plan;
+     try{
+      const sources=inspectSources(files);
+      plan=planRecipe({framework:values.framework,layout:sources.layout,packageJson:sources.packageJson,startCmd:values.startCmd,buildCmd:values.buildCmd,healthPath:values.healthPath});
+      app=registry.createApplication({slug:values.slug,framework:plan.framework});
+      for(const item of Array.isArray(values.env)?values.env.slice(0,64):[])registry.setEnv(app.slug,String(item.key||''),String(item.value??''));
+      job=registry.enqueueBuild(app.slug,'upload',plan.steps,plan.execStart);
+     }catch(error){
+      try{if(app)await disableApplicationDomains(app.slug).catch(()=>{});}catch{}
+      try{if(app)await workload.call('app.delete',{slug:app.slug}).catch(()=>{});}catch{}
+      try{if(app)registry.deleteApplication(app.slug);}catch{}
+      throw fault(400,'invalid_application',error.message);
+     }
+     if(registry.getEnv(app.slug).length)await workload.call('env.write',{slug:app.slug,env:registry.getEnv(app.slug)}).catch(()=>{});
+     const payload={jobId:job.jobId,slug:app.slug,revision:job.revision,recipe:plan.framework,kind:plan.kind,port:app.port,healthPath:plan.healthPath,steps:plan.steps,execStart:plan.execStart,env:registry.getEnv(app.slug),files:files.map(file=>({path:file.path,content:file.content}))};
+     enqueueBuildJob({jobId:job.jobId,payload});
+     try{await syncApplicationNginx();}catch{}
+     store.audit('app.created_from_folder');
+     return send(res,202,{slug:app.slug,port:app.port,origin:originOf(app),revision:job.revision,jobId:job.jobId,framework:plan.framework,kind:plan.kind});
+    }
     if(req.method==='POST'&&/^\/api\/applications\/[^/]+\/redeploy$/.test(path)){
      requireSession(req,'owner',true);
      const slug=decodeURIComponent(path.split('/')[3]),values=await body(req,64*1024*1024);
@@ -547,7 +591,7 @@ export function createControl(config,{store=openStore(config.dataDirectory),tran
     if(path.startsWith('/api/files')){
      requireSession(req,'owner',true);
      const workRootPath=resolve(config.workDirectory||'/var/lib/vps-manager-work');
-     const roots=[{id:'apps',label:'Application files',path:workRootPath},{id:'storage',label:'Persistent storage',path:resolve('/srv/vps-manager-storage')}];
+     const roots=[{id:'apps',label:'Application files',path:workRootPath},{id:'storage',label:'Persistent storage',path:resolve('/srv/vps-manager-storage')},{id:'home',label:'Linux home',path:resolve('/home/vpsmanager')}];
      if(req.method==='GET'&&path==='/api/files/roots')return send(res,200,{roots:roots.map(item=>({id:item.id,label:item.label}))});
      const values=req.method==='GET'?Object.fromEntries(url.searchParams):await body(req,16*1024*1024);
      const chosen=roots.find(item=>item.id===values.root);

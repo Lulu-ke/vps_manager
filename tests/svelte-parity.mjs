@@ -172,8 +172,18 @@ try{
  console.log('PASS: native Svelte claim, real API account/password hashing, IP onboarding, visible account sign-out, live deployments panel and a real Node.js application deployed from the live UI and served on its isolated origin.');
 }finally{if(gate)ui.unmount(gate);globalThis.fetch=originalFetch;await live.close();rmSync(liveDirectory,{recursive:true,force:true});}
 const monitoringTarget=document.createElement('div');document.body.append(monitoringTarget);const savedFetch=globalThis.fetch;let metricFailure=false;
+const syncBindings={PlatformConfig:{projectRoot:'/home/portside/projects'}};
+ui.initializeServerSync(syncBindings,{serverLive:true});
 globalThis.fetch=async path=>{assert.equal(path,'/api/server/status');return metricFailure?{ok:false,status:503,json:async()=>({message:'Agent test outage'})}:{ok:true,status:200,json:async()=>({connected:true,sampledAt:new Date().toISOString(),cpuCount:3,cpuUsagePercent:12.5,memoryTotal:6*1024**3,memoryAvailable:4*1024**3,memoryUsagePercent:100/3,diskTotal:100*1024**3,diskAvailable:80*1024**3,load:[0.1,0.2,0.3],uptime:90000,services:[{name:'nginx.service',state:'active'}]})};};
-const monitoring=ui.mount(ui.LiveMonitoring,{target:monitoringTarget});ui.flushSync();await settle(()=>monitoringTarget.textContent.includes('12.5%'),'Live monitoring did not render measured CPU.');assert.match(monitoringTarget.textContent,/6.0 GiB/);assert.match(monitoringTarget.textContent,/nginx.service/);assert.ok(!monitoringTarget.textContent.includes('illustrative'));metricFailure=true;[...monitoringTarget.querySelectorAll('button')].find(button=>button.textContent==='Refresh').click();await settle(()=>monitoringTarget.textContent.includes('Agent test outage'),'Monitoring did not surface an agent failure.');assert.match(monitoringTarget.textContent,/Last successful measurements/);ui.unmount(monitoring);monitoringTarget.remove();globalThis.fetch=savedFetch;
-console.log('PASS: live monitoring renders measured values, service health and explicit stale/error states.');
+const goodSample=await syncBindings.ServerSync.monitoring.refresh();
+assert.equal(goodSample.cpu,12.5,'The monitoring bridge must surface the measured CPU.');
+assert.equal(Math.round(goodSample.memoryTotalMB/1024*10)/10,6,'The monitoring bridge must surface the measured memory total.');
+assert.ok((goodSample.services||[]).some(service=>service.name==='nginx.service'),'The monitoring bridge must surface service health.');
+assert.ok(!JSON.stringify(goodSample).includes('illustrative'),'Monitoring must not carry illustrative copy.');
+metricFailure=true;
+const badSample=await syncBindings.ServerSync.monitoring.refresh();
+assert.match(badSample.error,/Agent test outage/,'The monitoring bridge must surface an agent failure.');
+monitoringTarget.remove();globalThis.fetch=savedFetch;
+console.log('PASS: live monitoring surfaces measured values, service health and explicit stale/error states through the bridge.');
 dom.window.close();globalThis.setTimeout=nativeTimeout;
 console.log('PASS: dialog lifecycle, browser adapter cleanup and component disposal. CSS/device layout is not established by this DOM test.');

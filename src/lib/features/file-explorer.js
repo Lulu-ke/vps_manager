@@ -223,11 +223,38 @@ function create(options) {
   function visibleEntries() {
     return fs.list(storeFor(), pathFor()).filter(entry => entry.name.toLowerCase().includes((ui.fileSearch || '').toLowerCase()));
   }
+  let homeEntries = [],
+    homeRefreshed = false;
+  async function refreshHome() {
+    if (!live) return;
+    homeRefreshed = true;
+    try {
+      const fetched = await server.files.listDir('home', '.');
+      homeEntries = fetched.map(item => ({ ...item, path: '/home/vpsmanager/' + item.name }));
+      if (ui.homePath === '/home/vpsmanager/.ssh') {
+        const inner = await server.files.listDir('home', '.ssh');
+        homeEntries = homeEntries.concat(inner.map(item => ({ ...item, path: '/home/vpsmanager/.ssh/' + item.name })));
+      }
+    } catch {
+      homeEntries = [];
+    }
+    render();
+  }
   function homeContext() {
     const parts = location.hash.slice(1).split('/');
     if (parts[0] === 'files' && parts[1] === 'home') {
       ui.filesSection = 'home';
       ui.homeUser = parts[2] || 'deploy';
+    }
+    if (live) {
+      if (!homeRefreshed) void refreshHome();
+      const home = {
+        root: '/home/vpsmanager',
+        username: 'vpsmanager',
+        entries: homeEntries
+      };
+      ui.homePath = ui.homePath && [home.root, __concat(home.root, '/.ssh')].includes(ui.homePath) ? ui.homePath : __concat(home.root, '/.ssh');
+      return home;
     }
     const username = ui.homeUser || 'deploy',
       home = consoleBindings.PlatformOperations.homeFiles(state(), username);
@@ -748,6 +775,7 @@ function create(options) {
           break;
         case 'home-folder':
           {
+            void refreshHome();
             const home = homeContext();
             if (![home.root, __concat(home.root, '/.ssh')].includes(button.dataset.path)) throw new Error('Choose a managed home folder.');
             ui.homePath = button.dataset.path;

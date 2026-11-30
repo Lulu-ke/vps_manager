@@ -9,8 +9,8 @@ export function initialize(consoleBindings, host = {}) {
  const DEMO_ROOT = consoleBindings.PlatformConfig.projectRoot;
  const STORAGE_ROOT = '/storage';
  let serverApps = [];
- const rootId = section => section === 'storage' ? 'storage' : 'apps';
- const demoRoot = section => section === 'storage' ? STORAGE_ROOT : DEMO_ROOT;
+ const rootId = section => section === 'storage' ? 'storage' : section === 'home' ? 'home' : 'apps';
+ const demoRoot = section => section === 'storage' ? STORAGE_ROOT : section === 'home' ? '/home/vpsmanager' : DEMO_ROOT;
  const rel = (section, path) => {
   const clean = String(path || '').replace(/\/+$/, '');
   const base = demoRoot(section);
@@ -165,7 +165,7 @@ export function initialize(consoleBindings, host = {}) {
      id: idFor('key', row.id),
      serverId: row.id,
      keyId: row.label || ('id_' + row.id),
-     username: 'deploy',
+     username: 'vpsmanager',
      comment: row.label || '',
      state: row.revokedAt ? 'Revoked' : row.deployed ? 'Deployed' : 'Uploaded',
      type: String(row.fingerprint || '').includes(':') ? 'ssh-ed25519' : 'ssh-rsa',
@@ -210,6 +210,86 @@ export function initialize(consoleBindings, host = {}) {
      revoked: !!row.revokedAt,
      token: ''
     }));
+   }).catch(() => {}));
+   tasks.push(api('/api/applications').then(result => {
+    const rows = Array.isArray(result) ? result : result.applications || [];
+    const frameworkLabels = { node: 'Node.js', next: 'Next.js', python: 'Python', php: 'PHP', docker: 'Docker', static: 'Static site' };
+    state.apps = rows.map(row => {
+     const hostname = String(row.origin || '').replace(/^https?:\/\//, '').split(':')[0] || row.slug + '.localhost';
+     return {
+      id: idFor('app', row.slug),
+      slug: row.slug,
+      name: row.slug,
+      runtime: row.kind === 'static' ? 'static' : 'node',
+      framework: frameworkLabels[row.framework] || row.framework || 'Node.js',
+      buildMode: 'auto',
+      source: 'folder',
+      repo: '',
+      branch: '',
+      domain: hostname,
+      defaultDomain: hostname,
+      env: [],
+      nodeVersion: '24.x',
+      rootFolder: '.',
+      serverPath: DEMO_ROOT + '/' + row.slug,
+      startMethod: 'command',
+      startCommand: 'npm start',
+      startupFile: '',
+      archive: null,
+      autoDeploy: false,
+      status: row.currentRevision ? 'Ready' : 'Building',
+      time: row.created_at ? new Date(row.created_at).toLocaleString() : '—',
+      commit: row.currentRevision ? 'Revision ' + row.currentRevision : 'Awaiting first build',
+      hash: row.currentRevision || '',
+      serverId: row.id,
+      port: row.port,
+      runtimeLogs: []
+     };
+    });
+   }).catch(() => {}));
+   tasks.push(api('/api/domains').then(result => {
+    state.domains = (result.domains || []).map(row => ({
+     id: idFor('dom', row.id),
+     serverId: row.id,
+     name: row.hostname,
+     app: row.slug,
+     ssl: !!row.https,
+     destination: row.destination,
+     kind: row.kind
+    }));
+   }).catch(() => {}));
+   tasks.push(api('/api/mail').then(result => {
+    const previous = state.mail && state.mail.spam ? state.mail.spam : { engine: 'spamassassin', enabled: false, sensitivity: 'balanced', quarantine: true, allow: [], block: [] };
+    state.mail = {
+     enabled: (result.domains || []).length > 0,
+     domains: (result.domains || []).map(row => ({
+      zoneId: idFor('dom', row.id),
+      domainId: row.id,
+      name: row.domain,
+      address: '@' + row.domain,
+      mxReviewed: !!row.mxReviewed,
+      dkim: row.dkimSelector || ''
+     })),
+     mailboxes: (result.mailboxes || []).map(row => ({
+      id: idFor('mailbox', row.id),
+      serverId: row.id,
+      address: row.local + '@' + row.domain,
+      domain: row.domain,
+      local: row.local,
+      quotaMB: row.quotaMb || 512,
+      usedMB: 0
+     })),
+     aliases: [],
+     messages: [],
+     forwarders: (result.forwarders || []).map(row => ({
+      id: idFor('forwarder', row.id),
+      serverId: row.id,
+      source: row.source + '@' + row.domain,
+      destination: row.destination
+     })),
+     queue: result.queue || [],
+     spam: previous
+    };
    }).catch(() => {}));
    await Promise.allSettled(tasks);
    await pullFiles(state).catch(() => {});
@@ -319,6 +399,50 @@ export function initialize(consoleBindings, host = {}) {
    },
    async revoke(serverId) {
     return api('/api/apitokens/' + serverId, 'DELETE', {});
+   }
+  },
+  // ---------- applications ----------
+  applications: {
+   async deployFolder(values) {
+    return api('/api/applications/folder', 'POST', {
+     slug: values.name,
+     path: rel('projects', values.path),
+     env: values.env || []
+    });
+   },
+   async deployZip(values) {
+    return api('/api/applications', 'POST', {
+     slug: values.name,
+     framework: values.framework || 'node',
+     files: values.files,
+     env: values.env || []
+    });
+   },
+   async status(slug) {
+    const rows = await api('/api/applications');
+    const list = Array.isArray(rows) ? rows : rows.applications || [];
+    return list.find(row => row.slug === slug) || null;
+   }
+  },
+  // ---------- monitoring ----------
+  monitoring: {
+   async refresh() {
+    try {
+     const sample = await api('/api/server/status');
+     return {
+      error: '',
+      connected: sample.connected !== false,
+      cpu: Number.isFinite(sample.cpuUsagePercent) ? sample.cpuUsagePercent : null,
+      memoryUsedMB: Number.isFinite(sample.memoryTotal) && Number.isFinite(sample.memoryAvailable) ? Math.max(0, (sample.memoryTotal - sample.memoryAvailable) / 1048576) : null,
+      memoryTotalMB: Number.isFinite(sample.memoryTotal) ? sample.memoryTotal / 1048576 : null,
+      diskUsedMB: Number.isFinite(sample.diskTotal) && Number.isFinite(sample.diskAvailable) ? Math.max(0, (sample.diskTotal - sample.diskAvailable) / 1048576) : null,
+      diskTotalMB: Number.isFinite(sample.diskTotal) ? sample.diskTotal / 1048576 : null,
+      services: sample.services || [],
+      sampledAt: sample.sampledAt || new Date().toISOString()
+     };
+    } catch (error) {
+     return { error: error.message || 'The server agent is unreachable.', connected: false, sampledAt: new Date().toISOString() };
+    }
    }
   }
  });

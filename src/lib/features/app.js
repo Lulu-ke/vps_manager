@@ -655,6 +655,19 @@ if (serverSync?.live?.()) {
     fileSystem.refreshProjects(state.fileManager);
     render();
   }).catch(() => {});
+  const monitorTick = async () => {
+    const page = route()[0];
+    if (page === 'monitoring' || !state.monitorLive) {
+      const sample = await serverSync.monitoring.refresh().catch(() => ({ error: 'The server agent is unreachable.', connected: false }));
+      state.monitorLive = sample;
+      if (!sample.error) {
+        state.monitorHistory = [...(state.monitorHistory || []).slice(-59), { cpu: sample.cpu, mem: sample.memoryUsedMB, time: sample.sampledAt }];
+      }
+      if (route()[0] === 'monitoring') render();
+    }
+  };
+  // monitorTick();
+  // setInterval(monitorTick, 10000);
 }
 const ui = {
   appFilter: 'all',
@@ -1558,12 +1571,25 @@ function deployments() {
   return __view(V157, [head('Deployments', 'Every push, every build, every release.'), __join([['all', 'All deployments'], ['Ready', 'Ready'], ['Building', 'Building'], ['Failed', 'Failed']].map(([v, l]) => __view(V156, [ui.deploymentFilter === v ? 'active' : '', v, ui.deploymentFilter === v, l])), ''), list.length, deploymentTable(list), ic('github')]);
 }
 function historyChart(title, value, unit, color, variant) {
-  const points = ui.monitorRange === '1h' ? '0,135 20,140 40,130 60,140 80,115 100,125 120,90 140,110 160,120 180,80 200,105 220,100 240,118 260,100 280,80 300,105 320,95 340,110 360,80 380,100 400,90' : ui.monitorRange === '7d' ? '0,150 20,130 40,145 60,100 80,120 100,80 120,110 140,90 160,120 180,70 200,90 220,75 240,90 260,55 280,80 300,60 320,75 340,55 360,75 380,45 400,65' : variant ? '0,110 20,113 40,105 60,112 80,98 100,95 120,103 140,82 160,92 180,80 200,90 220,77 240,82 260,65 280,72 300,60 320,70 340,65 360,75 380,60 400,70' : '0,150 20,145 40,150 60,120 80,136 100,110 120,130 140,115 160,140 180,110 200,125 220,90 240,110 260,100 280,125 300,95 320,115 340,95 360,105 380,80 400,100';
-  const labels = ui.monitorRange === '1h' ? ['60m ago', '45m', '30m', '15m', 'Now'] : ui.monitorRange === '7d' ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['00:00', '06:00', '12:00', '18:00', '23:59'];
+  const live = serverSync?.live?.(),
+    history = live ? state.monitorHistory || [] : [];
+  let points = ui.monitorRange === '1h' ? '0,135 20,140 40,130 60,140 80,115 100,125 120,90 140,110 160,120 180,80 200,105 220,100 240,118 260,100 280,80 300,105 320,95 340,110 360,80 380,100 400,90' : ui.monitorRange === '7d' ? '0,150 20,130 40,145 60,100 80,120 100,80 120,110 140,90 160,120 180,70 200,90 220,75 240,90 260,55 280,80 300,60 320,75 340,55 360,75 380,45 400,65' : variant ? '0,110 20,113 40,105 60,112 80,98 100,95 120,103 140,82 160,92 180,80 200,90 220,77 240,82 260,65 280,72 300,60 320,70 340,65 360,75 380,60 400,70' : '0,150 20,145 40,150 60,120 80,136 100,110 120,130 140,115 160,140 180,110 200,125 220,90 240,110 260,100 280,125 300,95 320,115 340,95 360,105 380,80 400,100';
+  let labels = ui.monitorRange === '1h' ? ['60m ago', '45m', '30m', '15m', 'Now'] : ui.monitorRange === '7d' ? ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'] : ['00:00', '06:00', '12:00', '18:00', '23:59'];
+  if (live && history.length > 3) {
+    const series = history.slice(-21).map(item => variant ? item.mem : item.cpu).map(v => Number.isFinite(v) ? v : 0);
+    const span = history.length > 1 ? Math.max(1, series.length - 1) : 1;
+    points = series.map((v, i) => Math.round(i / span * 400) + ',' + Math.round(155 - Math.max(0, Math.min(100, v)) * 1.15)).join(' ');
+    labels = history.slice(-5).map(item => new Date(item.time).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
+  }
   return __view(V159, [title, value, unit, title.toLowerCase(), ui.monitorRange, points, color, points, color, __join(labels.map(l => __view(V158, [l])), '')]);
 }
 function monitoring() {
-  return __view(V164, [head('Monitoring', 'A clear view of your server’s health.', '', __view(V161, [__join(['1h', '24h', '7d'].map(v => __view(V160, [ui.monitorRange === v ? 'active' : '', v, ui.monitorRange === v, v])), '')])), metricCards(), historyChart('CPU usage', '12', '%', '#8eac6c', 0), historyChart('Memory usage', '482', ' MB', '#b5b288', 1), sectionTitle('Containers', __concat(state.apps.length, state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).length)), __join(state.apps.map((a, i) => __view(V162, [ic('docker'), e(a.name), e(a.framework), badge(a.status === 'Stopped' ? 'Stopped' : 'Running'), a.status === 'Stopped' ? 0 : [4, 3, 2][i % 3], a.status === 'Stopped' ? 0 : [96, 112, 64][i % 3]])), ''), __join(state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).map((d, i) => __view(V163, [ic('database'), e(d.engine), e(d.engine), badge('Running'), i % 2 ? 48 : 72])), '')]);
+  const live = serverSync?.live?.();
+  const sample = state.monitorLive,
+    cpuValue = live && sample && !sample.error && Number.isFinite(sample.cpu) ? Math.round(sample.cpu * 10) / 10 : '12',
+    memoryValue = live && sample && !sample.error && Number.isFinite(sample.memoryUsedMB) ? Math.round(sample.memoryUsedMB) : '482';
+  const stale = live && (!sample || sample.error);
+  return __view(V164, [head('Monitoring', stale ? 'The server agent has not reported a fresh sample yet.' : 'A clear view of your server’s health.', '', __view(V161, [__join(['1h', '24h', '7d'].map(v => __view(V160, [ui.monitorRange === v ? 'active' : '', v, ui.monitorRange === v, v])), '')])), stale ? __view(V230, [e(sample?.error || 'Waiting for the first agent sample.')]) : '', metricCards(), historyChart('CPU usage', String(cpuValue), '%', '#8eac6c', 0), historyChart('Memory usage', String(memoryValue), ' MB', '#b5b288', 1), sectionTitle('Containers', __concat(state.apps.length, state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).length)), __join(state.apps.map((a, i) => __view(V162, [ic('docker'), e(a.name), e(a.framework), badge(a.status === 'Stopped' ? 'Stopped' : 'Running'), a.status === 'Stopped' ? 0 : [4, 3, 2][i % 3], a.status === 'Stopped' ? 0 : [96, 112, 64][i % 3]])), ''), __join(state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).map((d, i) => __view(V163, [ic('database'), e(d.engine), e(d.engine), badge('Running'), i % 2 ? 48 : 72])), '')]);
 }
 const workspaceSections = {
   general: 'General',
@@ -2335,8 +2361,67 @@ async function runDeployment(existing) {
       return;
     }
   }
+  if (serverSync?.live?.()) {
+    try {
+      let result;
+      if (app.source === 'folder') {
+        result = await serverSync.applications.deployFolder({
+          name: settings.name,
+          path: settings.serverPath || settings.rootFolder,
+          env: settings.env || []
+        });
+      } else if (app.source === 'zip') {
+        const archiveBlob = await consoleBindings.PortsideContent.get(settings.archive?.blobId);
+        if (!archiveBlob) throw new Error('Re-upload the original ZIP before deploying this application.');
+        const zip = await consoleBindings.PortsideZip.open(new File([archiveBlob], settings.archive.fileName || 'project.zip'));
+        const report = await consoleBindings.PortsideProjects.fromZip(zip, settings.rootFolder || '.');
+        const files = [];
+        for (const name of report.files || []) {
+          const bytes = await zip.readFile(name);
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          const relative = settings.rootFolder && settings.rootFolder !== '.' ? name.replace(settings.rootFolder + '/', '') : name;
+          files.push({ path: relative, content: btoa(binary) });
+        }
+        if (!files.length) throw new Error('The archive had no deployable files.');
+        result = await serverSync.applications.deployZip({ name: settings.name, files, env: settings.env || [] });
+      } else {
+        throw new Error('GitHub deployments are not connected on this server yet. Deploy from a server folder or a ZIP upload.');
+      }
+      app.slug = result.slug;
+      app.name = result.slug;
+      app.id = 'app-' + result.slug;
+      app.serverPath = app.source === 'folder' ? __concat(consoleBindings.PlatformConfig.projectRoot, __concat('/', result.slug)) : app.serverPath;
+      app.status = 'Building';
+      app.commit = __concat('Building revision ', result.revision || '');
+      app.defaultDomain = String(result.origin || '').replace(/^https?:\/\//, '').split(':')[0] || app.defaultDomain;
+      app.domain = app.defaultDomain;
+      app.runtimePolicy = app.runtimePolicy || {};
+      app.runtimePolicy.port = result.port;
+      const slug = result.slug;
+      setTimeout(() => {
+        serverSync.applications.status(slug).then(row => {
+          if (row?.currentRevision) {
+            const live = state.apps.find(item => item.slug === slug);
+            if (live) {
+              live.status = 'Ready';
+              live.commit = __concat('Revision ', row.currentRevision);
+              live.hash = row.currentRevision;
+              save();
+              render();
+            }
+          }
+        }).catch(() => {});
+      }, 8000);
+    } catch (error) {
+      deploymentInProgress = false;
+      render();
+      setModal('Deployment failed', 'Nothing was deployed. The application steps can be retried.', __view(V230, [e(error.message)]), btn('Close', 'close-modal', '', 'ghost'));
+      return;
+    }
+  }
   const deploymentPreview = await prepareDeploymentPreview(app, settings);
-  app.status = app.framework === 'Node.js' ? 'Running' : 'Ready';
+  app.status = serverSync?.live?.() ? app.status : (app.framework === 'Node.js' ? 'Running' : 'Ready');
   runtimeLog(app, __template(["", " runtime ready."], [runtimeLabel(app)]));
   runtimeLog(app, __template(["Starting: ", ""], [app.startMethod === 'file' ? __template(["node ", ""], [app.startupFile]) : app.startCommand]));
   runtimeLog(app, __template(["Application listening on port ", "."], [app.runtimePolicy?.port || 3000]), 'success');
