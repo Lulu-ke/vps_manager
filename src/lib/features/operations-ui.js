@@ -498,8 +498,10 @@ function create(options) {
         case 'toggle-job':
           {
             const job = state().jobs.find(job => job.id === id);
-            if (!job.app) throw new Error('Assign an application first.');
+            if (consoleBindings.ServerSync?.live?.() && !job.app) { /* server jobs may run without a linked app */ }
+            if (!job.app && !consoleBindings.ServerSync?.live?.()) throw new Error('Assign an application first.');
             job.enabled = !job.enabled;
+            if (consoleBindings.ServerSync?.live?.() && job.serverId !== undefined) await consoleBindings.ServerSync.jobs.update(job.serverId, { enabled: job.enabled });
             model.audit(state(), job.enabled ? 'schedule.enabled' : 'schedule.paused', job.name);
             save();
             render();
@@ -515,6 +517,7 @@ function create(options) {
         case 'confirm-delete-job':
           {
             const job = state().jobs.find(job => job.id === id);
+            if (consoleBindings.ServerSync?.live?.() && job?.serverId !== undefined) await consoleBindings.ServerSync.jobs.remove(job.serverId);
             state().jobs = state().jobs.filter(job => job.id !== id);
             model.audit(state(), 'schedule.deleted', job?.name || id);
             save();
