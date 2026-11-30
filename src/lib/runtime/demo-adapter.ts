@@ -56,16 +56,20 @@ export function createDemoRuntime(options:{serverContext?:{owner:{name:string;em
   set hash(value:string){const raw=String(value).replace(/^#/,'');const parsed=platform.PlatformInstallation?.parseFragment('#'+raw);if(parsed?.recognized){claim='#'+raw;window.location.hash='#/setup/claim';}else window.location.hash=routeHref('#'+raw);},
   get pathname(){return window.location.pathname;},get search(){return window.location.search;},get origin(){return window.location.origin;}
  };
+ let webtoolsCache:Record<string,string>|null=null;
+ async function refreshWebtools(){try{const answer=await fetch('/api/databases',{credentials:'same-origin'});if(answer.status===200)webtoolsCache=(await answer.json())?.webtools||{};}catch{/* offline or not signed in — engine defaults still apply */}}
  const host:any={location:locationPort,paint,insert,releaseModal(node:Element){destroyWithin(node);node.replaceChildren();},
   listen(target:EventTarget,name:string,callback:EventListener,options?:any){if(target===window&&name==='hashchange'){routeListeners.push(callback);return;}const opts=name==='submit'?{...(options||{}),capture:true}:options;target.addEventListener(name,callback,opts);listeners.add({target,name,callback,options:opts});},
   takeClaim(){if(!claim)return null;const raw=claim;claim=null;return platform.PlatformInstallation.parseFragment(raw);},
   databaseIdFrom(extra:string){return attrs(extra)['data-id']||'';},
   openDatabaseTool(id:string, engine?:string){
-    const live = !!(consoleBindings as any).ServerSync?.live?.();
+    const live = !!(platform as any).ServerSync?.live?.();
     if (live) {
-      const ip = (consoleBindings as any).PlatformConfig?.setupServerIP || location.hostname;
-      const url = engine === 'PostgreSQL' ? 'https://' + ip + ':8407/' : 'https://' + ip + ':8406/';
-      window.open(url, '_blank', 'noopener,noreferrer');
+      const ip = (platform as any).PlatformConfig?.setupServerIP || location.hostname;
+      const tools = webtoolsCache || {};
+      const url = engine==='PostgreSQL' ? (tools.pgadmin||tools.adminer||'https://'+ip+':8407/') : (tools.phpmyadmin||'https://'+ip+':8406/');
+      window.open(url,'_blank','noopener,noreferrer');
+      void refreshWebtools();
       return;
     }
     window.open(routeHref('#database-tools/'+encodeURIComponent(id)),'_blank','noopener,noreferrer');
@@ -73,6 +77,8 @@ export function createDemoRuntime(options:{serverContext?:{owner:{name:string;em
  };
  for(const initialize of [config,zip,sample,content,files,database,domains,platformModel,projects,code,editor,explorer,credentials,operations,installationModel,installationUI,help,surfaces,ssh,workflows,assistant,serverSync]){initialize(platform,{...host,serverLive:!!options.serverContext});if(initialize===config&&options.serverContext)platform.PlatformConfig=Object.freeze({...platform.PlatformConfig,name:options.serverContext.name,storageKey:'vps-manager-preview-v1@'+options.serverContext.serverIP,contentDatabase:'vps-manager-preview-content',setupServerIP:options.serverContext.serverIP,liveSession:{ownerName:options.serverContext.owner?.name||'Administrator',email:options.serverContext.owner?.email||'',serverName:options.serverContext.name,signOut:options.serverContext.signOut}});}
  controller=application(platform,host) as ConsoleController;
+ (window as any).__vpsOpenDatabaseTool=(id:string, engine?:string)=>host.openDatabaseTool(id, engine);
+ void refreshWebtools();
  flush(()=>workspace.update(s=>({...s,controller,ready:true})));
  return {
   controller,platform,

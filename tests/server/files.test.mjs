@@ -74,7 +74,7 @@ test('file manager reads and writes real server files; traversal and unsafe extr
   await browser.request('/api/setup/finish','POST',{});
   const roots=await browser.request('/api/files/roots');
   assert.equal(roots.status,200);
-  assert.deepEqual(roots.data.roots.map(item=>item.id),['apps','storage']);
+  assert.deepEqual(roots.data.roots.map(item=>item.id),['apps','storage','home']);
   const appsRoot=roots.data.roots[0].path;
   const written=await browser.request('/api/files/op','POST',{root:'apps',action:'write',path:'notes/hello.txt',content:'# real server file\nsaved through the file manager\n'});
   assert.equal(written.status,200,JSON.stringify(written.data));
