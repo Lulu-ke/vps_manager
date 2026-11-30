@@ -411,7 +411,7 @@ const operations={
    const link=join(work,'.current-'+random(4).toString('hex'));
    symlinkSync(join('releases',values.revision),link);
    renameSync(link,join(work,'current'));
-   try{chmodSync(work,0o751);}catch{}// nginx (www-data) traverses the app dir to serve release files
+   try{chmodSync(work,0o755);}catch{}// nginx traverses and the control reads folder sources for redeploys
    return {ok:true,release:result.release,health:probe,logPath:result.logPath};
   },
   async 'appctl'(values){
@@ -448,7 +448,7 @@ const operations={
    const link=join(work,'.current-'+random(4).toString('hex'));
    symlinkSync(join('releases',values.revision),link);
    renameSync(link,join(work,'current'));
-   try{chmodSync(work,0o751);}catch{}// nginx (www-data) traverses the app dir to serve release files; listing stays denied
+   try{chmodSync(work,0o755);}catch{}// nginx traverses and the control reads folder sources for redeploys
    const unit='/etc/systemd/system/vps-app-'+values.slug+'.service';
    if(existsSync(unit)){try{ctl('restart','vps-app-'+values.slug);}catch(error){return {ok:false,error:error.message};}}
    return {ok:true};
