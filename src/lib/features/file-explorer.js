@@ -120,7 +120,8 @@ function create(options) {
       if (entry.kind !== 'folder' || !entry.server || entry.path === root || pkgPrefetched.has(entry.path)) continue;
       pkgPrefetched.add(entry.path);
       try {
-        const content = await server.files.readFile('apps', entry.path + '/package.json');
+        const result = await server.files.readFile('apps', entry.path + '/package.json');
+        const content = typeof result === 'string' ? result : result?.content;
         if (typeof content === 'string') {
           const manifest = st.fileManager.entries.find(item => item.path === entry.path + '/package.json');
           if (manifest) {
