@@ -57,7 +57,7 @@ export function createDemoRuntime(options:{serverContext?:{owner:{name:string;em
   get pathname(){return window.location.pathname;},get search(){return window.location.search;},get origin(){return window.location.origin;}
  };
  const host:any={location:locationPort,paint,insert,releaseModal(node:Element){destroyWithin(node);node.replaceChildren();},
-  listen(target:EventTarget,name:string,callback:EventListener,options?:any){if(target===window&&name==='hashchange'){routeListeners.push(callback);return;}target.addEventListener(name,callback,options);listeners.add({target,name,callback,options});},
+  listen(target:EventTarget,name:string,callback:EventListener,options?:any){if(target===window&&name==='hashchange'){routeListeners.push(callback);return;}const opts=name==='submit'?{...(options||{}),capture:true}:options;target.addEventListener(name,callback,opts);listeners.add({target,name,callback,options:opts});},
   takeClaim(){if(!claim)return null;const raw=claim;claim=null;return platform.PlatformInstallation.parseFragment(raw);},
   databaseIdFrom(extra:string){return attrs(extra)['data-id']||'';},
   openDatabaseTool(id:string){window.open(routeHref('#database-tools/'+encodeURIComponent(id)),'_blank','noopener,noreferrer');}
