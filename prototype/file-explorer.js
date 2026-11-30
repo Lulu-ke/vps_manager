@@ -43,7 +43,7 @@
       const parts=location.hash.slice(1).split('/');if(parts[0]==='files'&&parts[1]==='home'){ui.filesSection='home';ui.homeUser=parts[2]||'deploy';}
       const username=ui.homeUser||'deploy',home=window.PlatformOperations.homeFiles(state(),username);ui.homePath=ui.homePath&&[home.root,home.root+'/.ssh'].includes(ui.homePath)?ui.homePath:home.root+'/.ssh';return home;
     }
-    function areaTabs(){return `<div class="tabs explorer-tabs" role="tablist" aria-label="File areas">${[['projects','Project files'],['storage','Stored files'],['home','Home']].map(([value,label])=>`<button class="tab ${ui.filesSection===value?'active':''}" role="tab" aria-selected="${ui.filesSection===value}" data-action="explorer" data-command="section" data-section="${value}">${label}</button>`).join('')}</div>`;}
+    function areaTabs(){return `<div class="tabs explorer-tabs" role="tablist" aria-label="File areas">${[['projects','Project files'],['storage','Stored files']].map(([value,label])=>`<button class="tab ${ui.filesSection===value?'active':''}" role="tab" aria-selected="${ui.filesSection===value}" data-action="explorer" data-command="section" data-section="${value}">${label}</button>`).join('')}</div>`;}
     function renderHome(){
       let home;try{home=homeContext();}catch{ui.homeUser='deploy';home=window.PlatformOperations.homeFiles(state(),'deploy');ui.homePath=home.root+'/.ssh';}
       const current=ui.homePath,inside=current===home.root+'/.ssh',entries=home.entries.filter(entry=>inside?entry.kind!=='folder':entry.kind==='folder'),users=[...new Set(['deploy',...state().access.keys.map(key=>key.username)])];

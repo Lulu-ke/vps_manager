@@ -289,7 +289,7 @@ function create(options) {
     return home;
   }
   function areaTabs() {
-    return __view(V318, [__join([['projects', 'Project files'], ['storage', 'Stored files'], ['home', 'Home']].map(([value, label]) => __view(V317, [ui.filesSection === value ? 'active' : '', ui.filesSection === value, value, label])), '')]);
+    return __view(V318, [__join([['projects', 'Project files'], ['storage', 'Stored files']].map(([value, label]) => __view(V317, [ui.filesSection === value ? 'active' : '', ui.filesSection === value, value, label])), '')]);
   }
   function renderHome() {
     let home;
