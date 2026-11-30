@@ -39,12 +39,14 @@ export function initialize(consoleBindings, host = {}) {
  };
  async function listDir(section, path) {
   const result = await api('/api/files/list?root=' + encodeURIComponent(rootId(section)) + '&path=' + encodeURIComponent(rel(section, path)));
+  const base = rel(section, path);
+  const prefix = base && base !== '.' ? base + '/' : '';
   return (result.entries || []).map(entry => ({
    name: entry.name,
    kind: entry.dir || entry.isDirectory || entry.kind === 'dir' || entry.kind === 'folder' ? 'folder' : 'file',
    size: entry.size || 0,
    modified: entry.modified ? new Date(entry.modified).toISOString() : new Date().toISOString(),
-   path: fromRel(section, entry.name),
+   path: fromRel(section, prefix + entry.name),
    server: true
   }));
  }
