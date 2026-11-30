@@ -242,6 +242,26 @@ function inspect(store, path, state = {}) {
 }
 function refresh(store) {
   if (store.root !== fs.ROOT) return;
+  const serverLive = consoleBindings.ServerSync?.live?.();
+  const pendingServerFolders = [];
+  for (const folder of store.entries.filter(entry => entry.kind === 'folder')) {
+    const manifest = fs.get(store, folder.path + '/package.json');
+    if (serverLive && folder.server && manifest && manifest.textCache === undefined) pendingServerFolders.push(folder.path);
+  }
+  if (pendingServerFolders.length) {
+    void Promise.all(pendingServerFolders.map(async path => {
+      try {
+        const result = await consoleBindings.ServerSync.files.readFile('apps', path + '/package.json');
+        const text = typeof result === 'string' ? result : result?.content;
+        const manifest = fs.get(store, path + '/package.json');
+        if (manifest && typeof text === 'string') manifest.textCache = text;
+        else if (manifest) manifest.textCache = null;
+      } catch {
+        const manifest = fs.get(store, path + '/package.json');
+        if (manifest) manifest.textCache = null;
+      }
+    })).then(() => refresh(store));
+  }
   for (const folder of store.entries.filter(entry => entry.kind === 'folder')) {
     const report = inspect(store, folder.path);
     if (report.kind === 'node' || report.kind === 'static' || report.kind === 'docker') folder.project = {
