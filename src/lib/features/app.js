@@ -611,7 +611,7 @@ try {
 }
 const IP_HOSTNAME = /^\d{1,3}(\.\d{1,3}){3}$/;
 for (const app of state.apps || []) {
-  if (IP_HOSTNAME.test(app.defaultDomain || '')) app.defaultDomain = (app.slug || app.name || 'app') + '.apps.portside.host';
+  if (IP_HOSTNAME.test(app.defaultDomain || '')) app.defaultDomain = (app.slug || app.name || 'app') + '.apps.server.billucsolutions.co.ke';
   if (IP_HOSTNAME.test(app.domain || '')) app.domain = app.defaultDomain;
   if (!app.serverPath && (app.slug || app.name) && app.source === 'folder') app.serverPath = consoleBindings.PlatformConfig.projectRoot + '/' + (app.slug || app.name);
 }
@@ -3226,7 +3226,7 @@ async function action(name, button) {
     case 'db-connect':
       dbConnect(id);
       break;
-    case 'db-admin':
+    case 'db-admin': host.openDatabaseTool(id, state.databases?.find(db => db.id === id)?.engine); break;
       host.openDatabaseTool(id);
       break;
     case 'db-table':

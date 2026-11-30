@@ -112,6 +112,7 @@ export function initialize(consoleBindings, host = {}) {
   // ---------- hydration ----------
   async pull(state) {
    if (!live) return state;
+   state.onboarding = { ...(state.onboarding || {}), completed: true };
    const jobs = [];
    const tasks = [];
    tasks.push(api('/api/applications').then(result => {
@@ -218,7 +219,7 @@ export function initialize(consoleBindings, host = {}) {
     const frameworkLabels = { node: 'Node.js', next: 'Next.js', python: 'Python', php: 'PHP', docker: 'Docker', static: 'Static site' };
     state.apps = rows.map(row => {
      const rawHost = String(row.origin || '').replace(/^https?:\/\//, '').split(':')[0] || '';
-     const hostname = rawHost && /^\d{1,3}(\.\d{1,3}){3}$/.test(rawHost) ? row.slug + '.apps.portside.host' : (rawHost || row.slug + '.apps.portside.host');
+     const hostname = rawHost && /^\d{1,3}(\.\d{1,3}){3}$/.test(rawHost) ? row.slug + '.apps.server.billucsolutions.co.ke' : (rawHost || row.slug + '.apps.server.billucsolutions.co.ke');
      return {
       id: idFor('app', row.slug),
       slug: row.slug,

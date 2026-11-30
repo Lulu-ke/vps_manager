@@ -129,7 +129,10 @@ function enqueueBuildJob(job){pending.push(job);drainQueue();}
  }
  for(const stale of store.db.prepare("SELECT job_id FROM builds WHERE state='queued'").all())registry.finishBuild(stale.job_id,false,'The service restarted before this build ran. Deploy again to retry.');
  function redact(slug,text){let output=String(text);try{for(const item of registry.getEnv(slug))if(item.value&&item.value.length>=4)output=output.split(item.value).join('••••••');}catch{}return output;}
- function originOf(app){return ipOrigin(config.serverIP)+':'+app.port;}
+ function originOf(app){
+ const attached=registry.domains(app.slug).find(domain=>domain.kind==='app'&&domain.hostname);
+ return attached?'https://'+attached.hostname:ipOrigin(config.serverIP)+':'+app.port;
+}
  function notifications(){try{return JSON.parse(store.one('SELECT notifications FROM settings WHERE id=1').notifications)||{};}catch{return {enabled:false,email:''};}}
  function address(){const value=JSON.parse(store.one('SELECT address FROM settings WHERE id=1').address);return value.mode?value:dashboardAddress({mode:'ip'},config.serverIP);}
  function rawCookie(req){const match=(req.headers.cookie||'').split(';').map(v=>v.trim()).filter(v=>v.startsWith(cookieName+'='));if(match.length!==1)return '';return match[0].slice(cookieName.length+1);}
