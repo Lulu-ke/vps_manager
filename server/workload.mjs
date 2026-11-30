@@ -88,7 +88,7 @@ async function defaultCtl(operation,args=[]){
  if(operation==='nginx-test'){const r=spawnSync('nginx',['-t'],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr};}
  if(operation==='nginx-reload'){const r=spawnSync('systemctl',['reload','nginx'],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr};}
  if(operation==='certbot'){const r=spawnSync('/opt/vps-manager/certbot/bin/certbot',args,{encoding:'utf8',timeout:180_000});return {ok:r.status===0,stdout:r.stdout,error:r.stderr};}
- if(['daemon-reload','reload','restart','stop'].includes(operation)){const r=spawnSync('systemctl',[operation,...args],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr,stdout:r.stdout};}
+ if(['daemon-reload','reload','restart','stop','start','enable'].includes(operation)){const r=spawnSync('systemctl',[operation,...args],{encoding:'utf8',timeout:30_000});return {ok:r.status===0,error:r.stderr,stdout:r.stdout};}
  return {ok:false,error:'unknown operation '+operation};
 }
 function writeDashboardDomain(values,host={}){
