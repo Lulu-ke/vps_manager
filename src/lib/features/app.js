@@ -3582,6 +3582,8 @@ host.listen(document, 'submit', async event => {
             created.database.serverId = result.id ?? created.database.serverId;
             created.user.serverId = result.id ?? created.user.serverId;
             await serverSync.pull(state);
+            const fresh = state.databases.find(db => db.serverId === created.database.serverId);
+            if (fresh) created.database.id = fresh.id;
           }
           addActivity('database', created.database.database, 'created', __concat(created.database.engine, ' · Database and user'));
           save();
