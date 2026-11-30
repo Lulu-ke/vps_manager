@@ -1586,8 +1586,8 @@ function historyChart(title, value, unit, color, variant) {
 function monitoring() {
   const live = serverSync?.live?.();
   const sample = state.monitorLive,
-    cpuValue = live && sample && !sample.error && Number.isFinite(sample.cpu) ? Math.round(sample.cpu * 10) / 10 : '12',
-    memoryValue = live && sample && !sample.error && Number.isFinite(sample.memoryUsedMB) ? Math.round(sample.memoryUsedMB) : '482';
+    cpuValue = live && sample && !sample.error && Number.isFinite(sample.cpu) ? Math.round(sample.cpu * 10) / 10 : live ? '—' : '12',
+    memoryValue = live && sample && !sample.error && Number.isFinite(sample.memoryUsedMB) ? Math.round(sample.memoryUsedMB) : live ? '—' : '482';
   const stale = live && (!sample || sample.error);
   return __view(V164, [head('Monitoring', stale ? 'The server agent has not reported a fresh sample yet.' : 'A clear view of your server’s health.', '', __view(V161, [__join(['1h', '24h', '7d'].map(v => __view(V160, [ui.monitorRange === v ? 'active' : '', v, ui.monitorRange === v, v])), '')])), stale ? __view(V230, [e(sample?.error || 'Waiting for the first agent sample.')]) : '', metricCards(), historyChart('CPU usage', String(cpuValue), '%', '#8eac6c', 0), historyChart('Memory usage', String(memoryValue), ' MB', '#b5b288', 1), sectionTitle('Containers', __concat(state.apps.length, state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).length)), __join(state.apps.map((a, i) => __view(V162, [ic('docker'), e(a.name), e(a.framework), badge(a.status === 'Stopped' ? 'Stopped' : 'Running'), a.status === 'Stopped' ? 0 : [4, 3, 2][i % 3], a.status === 'Stopped' ? 0 : [96, 112, 64][i % 3]])), ''), __join(state.databaseServices.filter(service => state.databases.some(db => db.serviceId === service.id)).map((d, i) => __view(V163, [ic('database'), e(d.engine), e(d.engine), badge('Running'), i % 2 ? 48 : 72])), '')]);
 }

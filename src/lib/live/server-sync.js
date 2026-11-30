@@ -247,6 +247,25 @@ export function initialize(consoleBindings, host = {}) {
      };
     });
    }).catch(() => {}));
+   tasks.push(api('/api/applications').then(result => {
+    const rows2 = Array.isArray(result) ? result : result.applications || [];
+    state.deployments = rows2.map(row => ({
+     id: idFor('deploy', row.slug),
+     appId: idFor('app', row.slug),
+     app: row.slug,
+     source: 'folder',
+     archiveName: '',
+     serverPath: DEMO_ROOT + '/' + row.slug,
+     branch: '',
+     commit: row.currentRevision ? 'Revision ' + row.currentRevision : 'Awaiting first build',
+     hash: String(row.currentRevision || '').slice(-7) || '—',
+     status: row.currentRevision ? 'Ready' : 'Building',
+     time: row.created_at ? new Date(row.created_at).toLocaleString() : '—',
+     duration: '—',
+     logs: [],
+     preview: null
+    }));
+   }).catch(() => {}));
    tasks.push(api('/api/domains').then(result => {
     state.domains = (result.domains || []).map(row => ({
      id: idFor('dom', row.id),
