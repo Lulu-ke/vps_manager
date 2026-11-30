@@ -122,11 +122,15 @@ function create(options) {
       try {
         const content = await server.files.readFile('apps', entry.path + '/package.json');
         if (typeof content === 'string') {
-          entry.textCache = content;
-          changed = true;
+          const manifest = st.fileManager.entries.find(item => item.path === entry.path + '/package.json');
+          if (manifest) {
+            manifest.textCache = content;
+            changed = true;
+          }
         }
       } catch {
-        entry.textCache = null;
+        const manifest = st.fileManager.entries.find(item => item.path === entry.path + '/package.json');
+        if (manifest) manifest.textCache = null;
       }
     }
     if (changed) render();
