@@ -41,9 +41,10 @@ export function initialize(consoleBindings, host = {}) {
   const result = await api('/api/files/list?root=' + encodeURIComponent(rootId(section)) + '&path=' + encodeURIComponent(rel(section, path)));
   return (result.entries || []).map(entry => ({
    name: entry.name,
-   kind: entry.kind === 'dir' ? 'folder' : 'file',
+   kind: entry.dir || entry.isDirectory || entry.kind === 'dir' || entry.kind === 'folder' ? 'folder' : 'file',
    size: entry.size || 0,
    modified: entry.modified ? new Date(entry.modified).toISOString() : new Date().toISOString(),
+   path: fromRel(section, entry.name),
    server: true
   }));
  }
