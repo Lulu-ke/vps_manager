@@ -2268,7 +2268,8 @@ async function runDeployment(existing) {
     if (settings.source === 'folder') {
       folderReport = consoleBindings.PortsideProjects.assertReady(state.fileManager, settings.serverPath || settings.rootFolder, state);
       if (!existing && settings.selectedSourceRevision && folderReport.revision !== settings.selectedSourceRevision) throw new Error('The project changed since you selected it. Select the folder again to review the current files.');
-      if (await consoleBindings.PortsideContent.missing(folderReport.files.map(name => fileSystem.get(state.fileManager, __concat(__concat(folderReport.rootFolder, '/'), name))?.blobId))) throw new Error('Some source file contents are unavailable. Re-upload the original project.');
+      const serverBackedFolder = serverSync?.live?.() && folderReport.files.every(name => fileSystem.get(state.fileManager, __concat(__concat(folderReport.rootFolder, '/'), name))?.server);
+      if (!serverBackedFolder && await consoleBindings.PortsideContent.missing(folderReport.files.map(name => fileSystem.get(state.fileManager, __concat(__concat(folderReport.rootFolder, '/'), name))?.blobId))) throw new Error('Some source file contents are unavailable. Re-upload the original project.');
       settings.runtime = folderReport.runtime;
       settings.framework = folderReport.framework;
       settings.buildMode = folderReport.buildMode;
